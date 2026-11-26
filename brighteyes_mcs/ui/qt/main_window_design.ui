@@ -1325,6 +1325,40 @@ Ctrl+Drag/Wheel/Double-Click: microscope</string>
                         <property name="wordWrap"><bool>true</bool></property>
                        </widget>
                       </item>
+                      <item row="12" column="0">
+                       <widget class="QLabel" name="label_flare_intensity_count_bits">
+                        <property name="text"><string>Intensity counter bits</string></property>
+                       </widget>
+                      </item>
+                      <item row="12" column="1">
+                       <widget class="QComboBox" name="comboBox_flare_intensity_count_bits">
+                        <property name="toolTip"><string>Counts per detector per time bin. Requires advertised firmware support. Overflow stops the acquisition; reset and reconfigure to recover.</string></property>
+                        <property name="currentIndex"><number>2</number></property>
+                        <item><property name="text"><string>8</string></property></item>
+                        <item><property name="text"><string>16</string></property></item>
+                        <item><property name="text"><string>32</string></property></item>
+                       </widget>
+                      </item>
+                      <item row="13" column="0">
+                       <widget class="QLabel" name="label_flare_dfd_count_bits">
+                        <property name="text"><string>DFD counter bits</string></property>
+                       </widget>
+                      </item>
+                      <item row="13" column="1">
+                       <widget class="QComboBox" name="comboBox_flare_dfd_count_bits">
+                        <property name="toolTip"><string>Counts per detector per phase bin, including extra and reference channels. Requires advertised firmware support. Overflow stops the acquisition.</string></property>
+                        <property name="currentIndex"><number>2</number></property>
+                        <item><property name="text"><string>8</string></property></item>
+                        <item><property name="text"><string>16</string></property></item>
+                        <item><property name="text"><string>32</string></property></item>
+                       </widget>
+                      </item>
+                      <item row="14" column="0" colspan="2">
+                       <widget class="QLabel" name="label_flare_count_width_status">
+                        <property name="text"><string>32-bit counters (default)</string></property>
+                        <property name="wordWrap"><bool>true</bool></property>
+                       </widget>
+                      </item>
                      </layout>
                     </item>
                     <item>
@@ -1365,6 +1399,13 @@ Ctrl+Drag/Wheel/Double-Click: microscope</string>
                        </widget>
                       </item>
                      </layout>
+                    </item>
+                    <item>
+                     <widget class="QLabel" name="label_flare_firmware">
+                      <property name="text"><string>Firmware: connect to read version and build date</string></property>
+                      <property name="wordWrap"><bool>true</bool></property>
+                      <property name="textInteractionFlags"><set>Qt::TextSelectableByMouse</set></property>
+                     </widget>
                     </item>
                     <item>
                      <widget class="QLabel" name="label_flare_status">
@@ -4572,6 +4613,9 @@ Ctrl+Drag/Wheel/Double-Click: microscope</string>
          </property>
          <property name="decimals">
           <number>4</number>
+         </property>
+         <property name="minimum">
+          <double>0.000100000000000</double>
          </property>
          <property name="maximum">
           <double>10000000000000.000000000000000</double>

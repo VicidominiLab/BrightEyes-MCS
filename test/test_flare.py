@@ -178,6 +178,30 @@ def scan_values():
     )
 
 
+@pytest.mark.parametrize("dfd", [False, True])
+@pytest.mark.parametrize("clock_hz,resolution,dwell", [
+    (100000000, 0.25, None),
+    (100000000, 0.32, 32),
+    (200000000, 0.25, 50),
+])
+def test_time_resolution_uses_fabric_clock_and_explains_minimum(scan_values, dfd, clock_hz, resolution, dwell):
+    # Keep DFD's histogram exposure long enough to fit the legacy DMA ring.
+    values = dict(scan_values, time_resolution=resolution, DFD=dfd,
+                  timebin_per_pixel=1000 if dfd else scan_values["timebin_per_pixel"])
+    if dwell is None:
+        with pytest.raises(ValueError, match=r"0\.25 us rounds to 25 fabric clock cycles at 100 MHz; supported range is 0\.32"):
+            configuration_from_gui(values, clock_hz, FlareSettings())
+    else:
+        config = configuration_from_gui(values, clock_hz, FlareSettings())
+        assert config["dwell"] == dwell
+
+
+@pytest.mark.parametrize("resolution", [0, -1, float("nan"), float("inf")])
+def test_invalid_time_resolution_has_units_in_error(scan_values, resolution):
+    with pytest.raises(ValueError, match="Flare time resolution must be finite and positive \\(in us\\)"):
+        configuration_from_gui(dict(scan_values, time_resolution=resolution), 100000000, FlareSettings())
+
+
 def test_scan_limits_and_clock_conversion(scan_values):
     values = scan_values
     config = configuration_from_gui(values, 100000000, FlareSettings())
@@ -692,6 +716,52 @@ def test_preview_run_copies_previous_image_and_discards_incompatible_geometry(mo
     np.testing.assert_array_equal(
         snapshots[-1]["image"], selected.astype(np.uint64).sum(axis=1).reshape(2, 3, 3).sum(axis=-1)
     )
+
+
+@pytest.mark.parametrize("change", [None, "reset", "channels", "bin_size"])
+def test_preview_trace_survives_stack_restart_and_respects_user_changes(change):
+    config = configuration(frames=2, repetitions=1)
+    settings = FlareSettings(
+        host="127.0.0.1", bind_host="127.0.0.1", receiver_host="127.0.0.1", receiver_port=0,
+    )
+    snapshots = []
+    display = dict(channels=None, trace_bin_seconds=0.05, trace_history_seconds=10, trace_reset_generation=2)
+
+    def acquire(previous=None):
+        device = FakeClient(settings, config, early=True)
+        run = FlareAcquisition(
+            settings, config, on_snapshot=snapshots.append, client_factory=lambda _: device,
+            initial_image=previous["image"] if previous else None, initial_preview=previous,
+        )
+        run.display_state = display.copy()
+        result = run.run()
+        assert result.get("error") is None, result
+        assert result["complete"]
+        return snapshots[-1]
+
+    previous = acquire()
+    # Each stack is shorter than one trace bin. Discarding the unfinished bin
+    # at each restart would leave the trace permanently empty.
+    assert previous["trace"].size == 0
+    assert previous["trace_state"]["pending_records"] == 36
+    if change == "reset":
+        display["trace_reset_generation"] += 1
+    elif change == "channels":
+        display["channels"] = (0,)
+    elif change == "bin_size":
+        display["trace_bin_seconds"] = 0.06
+    final = acquire(previous)
+    if change is None:
+        counts = raw_fixture(config)[1].sum(axis=1, dtype=np.uint64)
+        expected = np.tile(counts, 2)[:50].sum() / 0.05
+        np.testing.assert_allclose(final["trace"], [expected])
+        np.testing.assert_allclose(final["trace_times"], [0])
+        assert final["trace_state"]["pending_records"] == 22
+    else:
+        assert final["trace"].size == 0
+        assert final["trace_state"]["pending_records"] == 36
+    assert final["trace_reset_generation"] == display["trace_reset_generation"]
+    assert previous["trace_state"]["pending_records"] == 36
 
 
 @pytest.mark.parametrize("channels", [25, 49])

@@ -6,13 +6,16 @@ from pathlib import Path
 
 import h5py
 
-from ..acquisition.detectors.flare.v19 import circular_counts, ordinary_bins
+from ..acquisition.detectors.flare.v19 import circular_counts, ordinary_bins, scoped
 
 
 FLARE_FORMAT = "brighteyes-flare-1"
 FLARE_DFD_FORMAT = "brighteyes-flare-dfd-1"
 FLARE_DFD3_FORMAT = "brighteyes-flare-dfd-3"
 FLARE_CIRCULAR_FORMAT = "brighteyes-flare-circular-1"
+FLARE_COMPACT_FORMAT = "brighteyes-flare-2"
+FLARE_DFD4_FORMAT = "brighteyes-flare-dfd-4"
+FLARE_COMPACT_CIRCULAR_FORMAT = "brighteyes-flare-circular-2"
 
 
 def timestamp():
@@ -28,17 +31,21 @@ class FlareRecording:
             raise FileExistsError("Flare output already exists; choose a new filename")
         self.configuration = dict(configuration)
         self.dfd = configuration.get("acquisition_mode") == "dfd"
-        self.scoped = configuration.get("stream_format") == "DFD3"
+        self.scoped = scoped(configuration)
+        self.count_bits = configuration.get("count_bits", 16 if self.dfd and not self.scoped else 32)
         self.circular = circular_counts(configuration)
         self.format = (FLARE_DFD3_FORMAT if self.scoped else FLARE_DFD_FORMAT if self.dfd
                        else FLARE_CIRCULAR_FORMAT if self.circular != (1, 1) else FLARE_FORMAT)
+        if self.count_bits != 32 and (self.scoped or not self.dfd):
+            self.format = (FLARE_DFD4_FORMAT if self.scoped else FLARE_COMPACT_CIRCULAR_FORMAT
+                           if self.circular != (1, 1) else FLARE_COMPACT_FORMAT)
         self.raw_only = raw_only
         self.h5 = None
         self.data = None
         self.written_bins = 0
         self.metadata = {
             "format": self.format,
-            "raw_format": f"{configuration['stream_format']} raw little-endian" if self.dfd else "FLR4 raw little-endian",
+            "raw_format": f"{configuration.get('stream_format', 'FLR4')} raw little-endian",
             "configuration": dict(configuration),
             "started_at": timestamp(),
             "result": "partial",
@@ -74,7 +81,7 @@ class FlareRecording:
                 self.data = self.h5.create_dataset(
                     "data",
                     shape=shape,
-                    dtype="<u2" if self.dfd and not self.scoped else "<u4",
+                    dtype=f"<u{self.count_bits // 8}",
                     chunks=chunks,
                 )
                 if self.scoped:
@@ -182,6 +189,9 @@ class FlareRecording:
                 self.h5.attrs["complete"] = bool(self.metadata.get("complete"))
                 self.h5.attrs["validated_bins"] = int(self.metadata.get("validated_bins", 0))
                 self.h5.attrs["stored_bins"] = self.written_bins
+                self.h5.attrs["count_bits"] = self.count_bits
+                self.data.attrs["count_bits"] = self.count_bits
+                self.h5.attrs["stream_format"] = self.configuration.get("stream_format", "FLR4")
                 if self.dfd:
                     self.h5.attrs["validated_records"] = int(self.metadata.get("validated_bins", 0))
                     self.h5.attrs["stored_records"] = self.written_bins
@@ -196,7 +206,7 @@ class FlareRecording:
                     self.data.attrs["reference_channel_index"] = self.configuration["reference_channel_index"]
                     if self.scoped:
                         self.data.attrs["dfd_scope"] = self.configuration["dfd_scope"]
-                        self.data.attrs["count_bits"] = 32
+                        self.data.attrs["count_bits"] = self.count_bits
                     from ..acquisition.detectors.flare.dfd import REFERENCE_METADATA, ALIGNMENT_METADATA
                     for key in (*REFERENCE_METADATA, *ALIGNMENT_METADATA):
                         if self.configuration.get(key) is not None:
@@ -282,8 +292,9 @@ def convert_flare_raw(raw_filename, metadata_filename, output_filename):
     from ..acquisition.detectors.flare.dfd import FlareDfdDecoder
 
     metadata = json.loads(Path(metadata_filename).read_text(encoding="utf-8"))
-    dfd_formats = (FLARE_DFD_FORMAT, FLARE_DFD3_FORMAT)
-    if metadata.get("format") not in (FLARE_FORMAT, FLARE_CIRCULAR_FORMAT, *dfd_formats):
+    dfd_formats = (FLARE_DFD_FORMAT, FLARE_DFD3_FORMAT, FLARE_DFD4_FORMAT)
+    if metadata.get("format") not in (FLARE_FORMAT, FLARE_CIRCULAR_FORMAT, FLARE_COMPACT_FORMAT,
+                                      FLARE_COMPACT_CIRCULAR_FORMAT, *dfd_formats):
         raise ValueError("Metadata does not identify a supported Flare recording")
     decoder = (FlareDfdDecoder if metadata["format"] in dfd_formats else FlareDecoder)(metadata["configuration"], metadata["run_id"])
     recording = FlareRecording(output_filename, metadata["configuration"])

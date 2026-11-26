@@ -1,3 +1,5 @@
+import pickle
+
 import numpy as np
 import pytest
 
@@ -22,6 +24,22 @@ def test_trace_uses_actual_dfd_window_durations():
     trace.update([9], [0.004], 0.005, 10)
     np.testing.assert_allclose(trace.snapshot()["trace_times"], [0, 0.006])
     np.testing.assert_allclose(trace.snapshot()["trace"], [8 / 0.006, 16 / 0.007])
+
+
+@pytest.mark.parametrize("records_per_bin", [None, 3])
+def test_trace_continues_history_and_partial_bins_after_process_transfer(records_per_bin):
+    counts = np.arange(1, 13)
+    expected = FlareTrace()
+    expected.update(counts, 0.001, 0.003, 10, records_per_bin=records_per_bin)
+    trace = FlareTrace()
+    for chunk in np.array_split(counts, 3):
+        trace.update(chunk, 0.001, 0.003, 10, records_per_bin=records_per_bin)
+        state = pickle.loads(pickle.dumps(trace.snapshot(include_state=True)["trace_state"]))
+        trace = FlareTrace(state)
+    np.testing.assert_allclose(trace.snapshot()["trace"], expected.snapshot()["trace"])
+    np.testing.assert_allclose(trace.snapshot()["trace_times"], expected.snapshot()["trace_times"])
+    assert trace.elapsed == pytest.approx(0.012)
+    assert trace.pending_records == 0
 
 
 def test_trace_live_binning_changes_and_history_limit():

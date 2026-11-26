@@ -136,6 +136,8 @@ class FlareAcquisition:
                 # Direct API callers must supply the same explicit selection as the GUI.
                 self.configuration = v19.configure(self.configuration, {}, client.firmware)
                 validate_configuration(self.configuration)
+            if modern:
+                v19.validate_widths(self.configuration, client.firmware)
             check_transport(self.configuration, client.firmware["clock_hz"], self.settings)
             if self.cancel.is_set():
                 raise InterruptedError("Flare acquisition cancelled before configuration")
@@ -337,10 +339,15 @@ class FlareAcquisition:
                 initial_trace=self._initial_preview,
             ) if self.dfd else None
             fingerprint = np.zeros(accepted["channels"], dtype=np.uint64)
-            trace = FlareTrace()
+            fingerprint_saturation = np.zeros_like(fingerprint)
+            count_bits = accepted.get("count_bits", 16 if self.dfd and not modern else 32)
+            count_limit = (1 << count_bits) - 1
+            trace = FlareTrace(self._initial_preview.get("trace_state"))
             display = {}
             last_display_update = float("-inf")
-            trace_reset_generation = dfd_preview.trace_reset_generation if self.dfd else 0
+            trace_reset_generation = self._initial_preview.get(
+                "trace_reset_generation", dfd_preview.trace_reset_generation if self.dfd else 0,
+            )
             expected_bytes = total_bins(accepted) * size
             last_snapshot = 0.0
             snapshot_interval = _preview_snapshot_interval(image, self.dfd)
@@ -441,6 +448,10 @@ class FlareAcquisition:
                         _update_preview_image(image, sums, index, accepted["bins_per_pixel"])
                     fingerprint += (counts[:, :, :accepted["channels"]].sum(axis=(0, 1), dtype=np.uint64)
                                     if self.dfd else counts.sum(axis=0, dtype=np.uint64))
+                    physical_counts = counts[..., :accepted["channels"]]
+                    fingerprint_saturation += (physical_counts >= count_limit).sum(
+                        axis=(0, 1) if self.dfd else 0, dtype=np.uint64,
+                    )
                     durations = (
                         np.asarray([w.last_tick - w.first_tick for w in decoder.windows]) / clock_hz
                         if self.dfd and modern else dwell / clock_hz
@@ -468,6 +479,8 @@ class FlareAcquisition:
                 if sample is not None:
                     status = sample
                     active = status.get("stream") or {}
+                    if v19.count_overflow(status):
+                        raise FlareError(f"Flare {count_bits}-bit count overflow; acquisition is incomplete. Reset and reconfigure.")
                     if active.get("id") != stream["id"]:
                         raise FlareError("Flare stream identity changed during acquisition")
                     if any(active.get(key, 0) for key in ("stream_error", "acquisition_error")):
@@ -478,6 +491,9 @@ class FlareAcquisition:
                         {
                             "image": image.copy(),
                             "fingerprint": fingerprint.copy(),
+                            "fingerprint_saturation": fingerprint_saturation.copy(),
+                            "count_bits": count_bits,
+                            "saturation_samples": decoder.index * (91 if self.dfd else 1),
                             **trace.snapshot(),
                             "bins": decoder.index,
                             "total_bins": decoder.expected_bins,
@@ -511,6 +527,8 @@ class FlareAcquisition:
                 if self.cancel.wait(0.05):
                     raise InterruptedError("Flare acquisition cancelled")
             metadata["final_status"] = status
+            if v19.count_overflow(status):
+                raise FlareError(f"Flare {count_bits}-bit count overflow; acquisition is incomplete. Reset and reconfigure.")
             if modern:
                 v19.validate_completion(status, metadata["run_id"], accepted)
             if self.dfd:
@@ -530,7 +548,11 @@ class FlareAcquisition:
                 {
                     "image": image.copy(),
                     "fingerprint": fingerprint.copy(),
-                    **trace.snapshot(),
+                    "fingerprint_saturation": fingerprint_saturation.copy(),
+                    "count_bits": count_bits,
+                    "saturation_samples": decoder.index * (91 if self.dfd else 1),
+                    **trace.snapshot(include_state=True),
+                    "trace_reset_generation": trace_reset_generation,
                     "bins": decoder.index,
                     "total_bins": decoder.expected_bins,
                     "receiver_bytes": self.received_bytes,

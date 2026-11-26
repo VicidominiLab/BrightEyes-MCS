@@ -2564,7 +2564,8 @@ class MainWindow(QMainWindow):
                     configuration[name] = self._offset_volts()[axis]
                 else:
                     if (mtype is int) or (mtype is float):
-                        configuration[name] = ref_obj.value()
+                        configuration[name] = (mtype(ref_obj.currentText()) if isinstance(ref_obj, QComboBox)
+                                               else ref_obj.value())
                     elif mtype is str:
                         try:
                             configuration[name] = ref_obj.currentText()
@@ -2870,7 +2871,10 @@ class MainWindow(QMainWindow):
 
                 else:
                     if (mtype is int) or (mtype is float):
-                        ref_obj.setValue(configuration[name])
+                        if isinstance(ref_obj, QComboBox):
+                            ref_obj.setCurrentText(str(configuration[name]))
+                        else:
+                            ref_obj.setValue(configuration[name])
                     elif mtype is str:
                         try:
                             ref_obj.setCurrentText(configuration[name])
@@ -5565,8 +5569,13 @@ class MainWindow(QMainWindow):
         for xxx in range(self.spad_channels_x):
             for yyy in range(self.spad_channels_y):
                 if saturation_data[yyy, xxx] > 0:
-                    v = self.mcs_manager.getFingerprintCumulative() * 1.
-                    ratio = saturation_data[yyy, xxx] / v[yyy, xxx]
+                    if getattr(getattr(self, "flare", None), "selected", False):
+                        # Flare supplies the fraction of physical counter cells
+                        # at the negotiated maximum, including DFD phase bins.
+                        ratio = saturation_data[yyy, xxx]
+                    else:
+                        v = self.mcs_manager.getFingerprintCumulative() * 1.
+                        ratio = saturation_data[yyy, xxx] / v[yyy, xxx]
                     size = 1 + min(ratio * 8 * 100, 8)
 
                     self.fingerprint_saturation_mask.addPoints(
@@ -7365,13 +7374,18 @@ Have fun!
     @trace_action
     def trace_parameters_changed(self):
         """trace parameters changed event"""
+        time_resolution = self.ui.spinBox_timeresolution.value()
+        if not np.isfinite(time_resolution) or time_resolution <= 0:
+            self.ui.label_trace_total_bins.setText("Invalid time resolution")
+            self.ui.label_trace_total_bins.setStyleSheet("border: 1px solid red;")
+            return
         # Integrate beyond a complete DFD phase histogram. Round upward to
         # the precision offered by the millisecond control.
-        minimum = max(0.01, np.ceil(self.ui.spinBox_timeresolution.value() * 10.0) / 10000.0)
+        minimum = max(0.01, np.ceil(time_resolution * 10.0) / 10000.0)
         if self.ui.checkBox_DFD.isChecked():
             minimum = max(minimum, np.ceil(
                 (self.ui.spinBox_DFD_nbins.value() + 1)
-                * self.ui.spinBox_timeresolution.value() * 10.0
+                * time_resolution * 10.0
             ) / 10000.0)
         flare = getattr(self, "flare", None)
         control = self.ui.doubleSpinBox_binsize
@@ -7383,7 +7397,7 @@ Have fun!
                 phase_bins = max(1, self.ui.spinBox_DFD_nbins.value())
                 scan_bins = max(1, self.ui.spinBox_time_bin_per_px.value())
                 block_bins = int(np.lcm(phase_bins, scan_bins))
-                block_ms = block_bins * self.ui.spinBox_timeresolution.value() / 1000.0
+                block_ms = block_bins * time_resolution / 1000.0
                 minimum = records_per_trace_bin(minimum, block_ms) * block_ms
                 value = records_per_trace_bin(max(control.value(), minimum), block_ms) * block_ms
                 control.setDecimals(7)
@@ -7404,15 +7418,15 @@ Have fun!
 
         if flare is not None and flare.selected is True:
             flare.update_display()
-        trace_bins = int(
+        trace_bins = max(1, int(
             self.ui.doubleSpinBox_binsize.value()
             * 1e3
-            / (self.ui.spinBox_timeresolution.value())
-        )
+            / time_resolution
+        ))
         trace_length = (
                 self.ui.doubleSpinBox_maxlength.value()
                 * 1e6
-                / (self.ui.spinBox_timeresolution.value())
+                / time_resolution
         )
         trace_sample_per_bins = int(trace_length // trace_bins)
         self.ui.label_trace_total_bins.setText("%s" % trace_sample_per_bins)

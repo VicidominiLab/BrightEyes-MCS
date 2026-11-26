@@ -22,6 +22,7 @@ from ...acquisition.detectors.flare.dfd import sequence_from_gui, REFERENCE_FACT
 from ...acquisition.detectors.flare.dfd_format import pack_sequence
 from ...acquisition.detectors.models import detector_uses_flare
 from ...acquisition.flare_worker import FlareTask, initialize_worker
+from ...hardware.flare import decode_firmware_version, decode_firmware_timestamp
 from .flare_job import FlareJob
 
 
@@ -142,6 +143,9 @@ class FlareController(QObject):
         self.ui.comboBox_spad_channels.currentTextChanged.connect(self.update_display)
         self.ui.spinBox_flare_reference_decimation.valueChanged.connect(self.update_display)
         self._refresh_reference_decimation()
+        for name in ("intensity_count_bits", "dfd_count_bits"):
+            getattr(self.ui, f"comboBox_flare_{name}").currentTextChanged.connect(self._refresh_count_widths)
+        self._refresh_count_widths()
 
     def _ensure_processes(self):
         if self._process_pool is not None and not self._pool_failed:
@@ -189,7 +193,7 @@ class FlareController(QObject):
                 if isinstance(value, int)
                 else "doubleSpinBox"
             )
-            if name == "mode":
+            if name in ("mode", "intensity_count_bits", "dfd_count_bits"):
                 prefix = "comboBox"
             fields[f"flare_{name}"] = (
                 f"Flare {name}",
@@ -203,13 +207,40 @@ class FlareController(QObject):
         values = {}
         for key, (_, kind, widget, _) in self.configuration_fields().items():
             values[key] = (
-                widget.currentText()
-                if key == "flare_mode"
+                kind(widget.currentText())
+                if hasattr(widget, "currentText")
                 else widget.text()
                 if kind is str
                 else widget.value()
             )
         return FlareSettings.from_legacy(values).validate()
+
+    def _refresh_count_widths(self, firmware=None):
+        if not isinstance(firmware, dict):
+            firmware = (self._discovery or {}).get("firmware") or (self.last_snapshot or {}).get("firmware")
+        limits = []
+        for name, caption in (("intensity_count_bits", "Intensity"), ("dfd_count_bits", "DFD")):
+            combo = getattr(self.ui, f"comboBox_flare_{name}")
+            widths = firmware.get(name, [32]) if firmware else (8, 16, 32)
+            for index in range(combo.count()):
+                combo.model().item(index).setEnabled(int(combo.itemText(index)) in widths)
+            bits = int(combo.currentText())
+            limits.append(f"{caption}: {bits} bits, maximum {(1 << bits) - 1:,}")
+        self.ui.label_flare_count_width_status.setText(
+            " | ".join(limits) + ". Blue squares mark saturated counters on the microimage. "
+            "DFD limits apply to each phase bin."
+        )
+
+    def _show_firmware(self, firmware):
+        version = decode_firmware_version(firmware.get("board_firmware_version"))
+        core = decode_firmware_version(firmware.get("firmware_version"))
+        build = decode_firmware_timestamp(firmware.get("firmware_timestamp"))
+        clock = firmware.get("clock_hz")
+        clock_text = f" | Clock: {clock / 1e6:g} MHz" if isinstance(clock, int) and clock > 0 else ""
+        self.ui.label_flare_firmware.setText(
+            f"Firmware: {version} | Built: {build} (build local time) | Core: {core}" + clock_text
+        )
+        self.ui.label_flare_firmware.setToolTip(json.dumps(firmware, indent=2))
 
     def log(self, message):
         self.ui.plainTextEdit_flare_log.appendPlainText(
@@ -268,7 +299,9 @@ class FlareController(QObject):
                 widget.setEnabled(False)
                 widget.setToolTip("Flare's current DFD clock profile is fixed at 40 MHz, 91 phase bins and six sequence slots")
             self.window.DFD_nbins = 91
-            self.live_controls = FlareLiveControls()
+            # The worker pool can outlive detector selection (or already exist
+            # for RAW conversion). Its tasks still need process-shared locks.
+            self.live_controls = FlareLiveControls(self._ipc_manager)
             for logger in self.loggers:
                 logger.addHandler(self.bridge)
             # Keep prior enablement to restore legacy controls exactly on exit.
@@ -325,7 +358,7 @@ class FlareController(QObject):
             return layout
         firmware = (self._discovery or {}).get("firmware", {})
         formats = firmware.get("supported_dfd_formats", [])
-        version = 2 if any(f in formats for f in ("DFD2", "DFD3")) else 1
+        version = 2 if any(f in formats for f in ("DFD2", "DFD3", "DFD4")) else 1
         return dict(detector_channels=physical, stream_channels=physical + version,
                     reference_channel_index=physical + version - 1,
                     extra_channel_index=physical if version == 2 else None)
@@ -761,16 +794,15 @@ class FlareController(QObject):
         self.connected = True
         discovery = result["discovery"]
         self._discovery = discovery
+        self._refresh_count_widths()
+        self._show_firmware(discovery["firmware"])
         self.update_display()
         self._status_timer.start()
         self._catalog = {row["name"]: row for row in discovery["registers"]}
         if self.live_controls.has_pending():
             self._live_timer.start()
-        firmware = discovery["firmware"]
         self.ui.label_flare_status.setText(
-            f"Connected: board {firmware.get('board_id')}, schema {firmware.get('schema_version')}, "
-            f"board firmware {firmware.get('board_firmware_version')}, clock {firmware.get('clock_hz')} Hz. "
-            f"DMA: {discovery['status'].get('dma')}"
+            f"Connected to {self.settings().host}. DMA: {discovery['status'].get('dma')}"
         )
         if result["action"] == "status":
             return
@@ -781,6 +813,12 @@ class FlareController(QObject):
         if result["action"] in ("read", "write"):
             values = {result["result"]["name"]: result["result"]["value"]}
             self.ui.lineEdit_flare_value.setText(json.dumps(result["result"]["value"]))
+        identity = {key: values[key] for key in (
+            "firmware_version", "board_firmware_version", "firmware_timestamp",
+        ) if key in values}
+        if identity:
+            discovery["firmware"] = dict(discovery["firmware"], **identity)
+            self._show_firmware(discovery["firmware"])
         table = self.ui.tableWidget_flare_registers
         table.setUpdatesEnabled(False)
         try:
@@ -795,7 +833,11 @@ class FlareController(QObject):
                     if item is None or item.text() != str(text):
                         table.setItem(index, col, QTableWidgetItem(str(text)))
                 if name in values:
-                    table.setItem(index, 5, QTableWidgetItem(json.dumps(values[name])))
+                    item = QTableWidgetItem(json.dumps(values[name]))
+                    if name in ("firmware_version", "board_firmware_version", "firmware_timestamp"):
+                        decode = decode_firmware_timestamp if name == "firmware_timestamp" else decode_firmware_version
+                        item.setToolTip(decode(values[name]))
+                    table.setItem(index, 5, item)
         finally:
             table.setUpdatesEnabled(True)
         self.log(f"{result['action']}: {json.dumps(result['result'])}")
@@ -926,12 +968,14 @@ class FlareController(QObject):
         try:
             # Finite runs belong to one continuous preview session. Keep the last
             # image visible until each pixel is replaced by the next scan.
+            continuing_preview = continuing and preview and self.preview and not self.stopping
             initial_preview = (
                 {key: self.last_snapshot[key] for key in
                  ("hcl_image", "rgb_image", "display_channels", "lifetime_estimator",
-                  "dfd_hist_sum", "dfd_hist_records", "dfd_hist_seconds", "dfd_trace_reset_generation")
+                  "dfd_hist_sum", "dfd_hist_records", "dfd_hist_seconds", "dfd_trace_reset_generation",
+                  "trace_state", "trace_reset_generation")
                  if key in self.last_snapshot}
-                if continuing and preview and self.preview and not self.stopping and self.last_snapshot
+                if continuing_preview and self.last_snapshot
                 else None
             )
             initial_image = self.last_snapshot["image"] if initial_preview is not None else None
@@ -960,10 +1004,11 @@ class FlareController(QObject):
             sync_correction = getattr(self.window, "_syncAutoLifetimeCorrectionWithPlotSelection", None)
             if sync_correction:
                 sync_correction()
-            self.window._set_program_state(
-                self.window.PROGRAM_STATE_PREVIEW if preview else self.window.PROGRAM_STATE_ACQUISITION,
-                "flare_started",
-            )
+            if not continuing_preview:
+                self.window._set_program_state(
+                    self.window.PROGRAM_STATE_PREVIEW if preview else self.window.PROGRAM_STATE_ACQUISITION,
+                    "flare_started",
+                )
             if initial_image is None:
                 self.ui.statusBar.showMessage(
                     "Starting Flare preview..." if preview else "Starting Flare acquisition...", 5000,
@@ -977,8 +1022,9 @@ class FlareController(QObject):
             )
             self.window.currentImage_pixels = np.asarray([values["nx"], values["ny"], values["nframe"]])
             if preview:
-                self.window.preview_run_id += 1
-                self.window.last_preview_started_at = self.window._make_status_timestamp()
+                if not continuing_preview:
+                    self.window.preview_run_id += 1
+                    self.window.last_preview_started_at = self.window._make_status_timestamp()
             else:
                 self.window.acquisition_run_id += 1
                 self.window.last_acquisition_started_at = self.window._make_status_timestamp()
@@ -1018,6 +1064,9 @@ class FlareController(QObject):
             )
         )
         self.last_snapshot = snapshot
+        if snapshot.get("firmware"):
+            self._show_firmware(snapshot["firmware"])
+            self._refresh_count_widths(snapshot["firmware"])
         if self._modern_scan() and self._acquisition_active():
             # Acquisition can discover V3 before an explicit Connect action.
             # Extend the frozen controls once that discovery reaches Qt.
@@ -1045,7 +1094,17 @@ class FlareController(QObject):
         dim = int(np.sqrt(len(snapshot["fingerprint"])))
         duration = max(snapshot["bins"] * snapshot.get("bin_seconds", 1), 1e-12)
         fingerprint = snapshot["fingerprint"].reshape(dim, dim).astype(float) / duration
-        self.window.draw_fingerprint(fingerprint, np.zeros_like(fingerprint))
+        saturation = np.asarray(snapshot.get("fingerprint_saturation", np.zeros(dim * dim)))
+        saturation = saturation.reshape(dim, dim) / max(snapshot.get("saturation_samples", 0), 1)
+        self.window.draw_fingerprint(fingerprint, saturation)
+        microimage = getattr(self.window, "fingerprint_widget", None)
+        if microimage is not None and "count_bits" in snapshot:
+            bits = snapshot["count_bits"]
+            microimage.setToolTip(
+                f"{bits}-bit counters: maximum {(1 << bits) - 1:,}. "
+                "Blue squares show the fraction of samples at the counter maximum. "
+                "DFD checks each phase bin separately."
+            )
         if "dfd_hist_sum" in snapshot:
             live_seconds = snapshot.get("dfd_live_seconds", snapshot["bin_seconds"] * snapshot["dfd_live_records"])
             hist_seconds = snapshot.get("dfd_hist_seconds", snapshot["bin_seconds"] * snapshot["dfd_hist_records"])

@@ -3,8 +3,46 @@
 Firmware 1.9 support and resume status: [integration status](flare-1.9-status.md).
 The application discovers multi-DMA ABI 3 capabilities at every run. In this
 release, normal mode enables **DMA1 intensity only** and DFD mode enables
-**DMA2 DFD3 only**. PS-to-PL position streaming is deferred; positions come from
+**DMA2 DFD3/DFD4 only**. PS-to-PL position streaming is deferred; positions come from
 the PL raster and circular XYZ arrays.
+
+Time resolution is entered in microseconds and converted to fabric clock cycles
+using the clock advertised by Flare. The current service requires at least 32
+cycles per time bin: at 100 MHz the minimum is **0.32 us**, so **0.25 us** (25
+cycles) is rejected. This limit applies to normal and DFD scan timing, including
+circular scans; selecting 8- or 16-bit counters does not lower it. The error shows
+the requested time, converted cycles, clock and supported range in microseconds.
+
+## Firmware 1.10 count widths and identification
+
+The **Kria Flare** configuration tab has independent **Intensity counter bits**
+and **DFD counter bits** selectors: 8, 16 or 32, with 32 as the default for both.
+Selections persist in configuration profiles and remain fixed throughout a run.
+Discovery disables widths the service does not advertise; unsupported selections
+are rejected before configuring acquisition. Older firmware keeps its existing
+fixed formats (U32 intensity, U16 legacy DFD, U32 scoped DFD).
+
+Intensity limits apply per detector per time bin; DFD limits apply per channel
+per phase bin, including extra and reference channels. The limits are 255,
+65,535 and 4,294,967,295. Blue squares on the microimage mark physical detector
+counters that reached the accepted width's maximum. Their size reflects the
+fraction of saturated samples; DFD checks individual phase bins before summing.
+Firmware count overflow faults stop the scan and leave the recording incomplete.
+Reset and reconfigure before retrying, choosing a wider counter or shorter exposure.
+
+U8/U16 intensity uses FLR5 (A0/A1 markers); U32 retains FLR4/A2. U8/U16 scoped
+DFD uses DFD4; U32 retains DFD3. Record sizes, packet sizing, padding validation
+and RAW conversion follow the negotiated width. HDF5 retains native U8/U16/U32
+counts and `count_bits` metadata; software display sums use U64. Compact files
+use `brighteyes-flare-2`, `brighteyes-flare-circular-2` or
+`brighteyes-flare-dfd-4`; existing U32 format identifiers remain unchanged.
+
+The panel displays the decoded board and core firmware versions, build calendar
+date/time and fabric clock. Version fields encode major/minor/patch in 16/8/8
+bits. The packed build timestamp is decoded as calendar fields, not Unix time;
+it contains build-local time without a timezone. Missing or invalid values show
+`Unknown`. Raw firmware values remain available in the label's tooltip and the
+register table, with decoded identity values in register-value tooltips.
 
 With firmware 1.9, enable the existing Circular control and set radius, point
 count (1–32), and repetitions, as with SPAD. MCS uses the same generated offsets,
@@ -143,6 +181,8 @@ After H equalization, the colorbar retains a smooth, regular color gradient. Fiv
 **Histogram update** sets the analysis interval (default one second). Histograms and percentiles are updated on a background worker using at most 65,536 spatially sampled valid pixels. Equalization runs on that worker only when enabled or explicitly refreshed; the automatic interval does not refit it. Images continue rendering with the most recent completed analysis; they never wait for it. Changing analysis settings invalidates outdated results. For very sparse or small features, sampling can differ from the full-image histogram.
 
 Flare intensity traces use the configured trace bin size and maximum history length. Counts are integrated across packets into complete bins and divided by their actual exposure; DFD 1.9 uses the recorded window durations. Each DFD record already sums all 91 phase bins. DFD trace bins integrate a fixed integer number of complete records, independent of TCP packet boundaries or floating-point timing roundoff. The bin-size control rounds upward to a multiple of the DFD phase-bin count and of the scan time bins per pixel/point, while retaining the minimum above one DFD block. With the usual 91 scan bins at 2 microseconds, its step is 0.182 ms, its minimum is 0.364 ms, and a requested 10 ms becomes 10.01 ms (55 complete records). If scan bins per pixel are changed, both granularities are respected. A trailing incomplete bin waits for more data. Changing the bin size or selected channels starts a fresh trace; at most 100,000 completed points are retained.
+
+Flare preview repeats finite z-stack acquisitions within one preview session. Trace history, elapsed exposure and unfinished trace bins continue across these automatic restarts; the preview session ID and start time also remain stable. Stop followed by Preview starts a fresh session. Manual trace Reset, channel changes and bin-size changes still clear the trace. Trace time measures acquired exposure, excluding the restart gaps. Acquisition itself still pauses between stacks for stream completion, a 100 ms restart timer and configuration/START; preserving preview state does not remove these gaps. Recorded repetitions are configured together in one acquisition.
 
 DFD preview updates run at up to five frames per second. Full-resolution snapshot copying/transfer is capped at approximately 32 MiB/s: a 200 by 200 DFD preview retains the five-frame rate, while 500 by 500 uses approximately 2.4 frames per second. Every incoming record is still decoded, accumulated and saved; only display refresh cadence changes. Each snapshot performs one image conversion; the colorbar raster is reused until the color settings change. Preview delivery uses a separate publisher with one pending snapshot, replacing obsolete display frames while the decoder continues consuming acquisition data. Display settings are fetched together at most ten times per second rather than through separate IPC requests for every incoming batch. Final preview delivery is flushed before reporting completion; preview delivery errors are logged separately from acquisition failures.
 

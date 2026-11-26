@@ -20,6 +20,7 @@ from brighteyes_mcs.acquisition.detectors.flare.dfd import (
 )
 from brighteyes_mcs.acquisition.detectors.flare.dfd_format import pack_sequence
 from brighteyes_mcs.acquisition.flare import FlareAcquisition
+from brighteyes_mcs.acquisition.flare_trace import FlareTrace
 from brighteyes_mcs.hardware.flare import FlareClient, FlareError
 from brighteyes_mcs.storage.flare import FLARE_DFD_FORMAT, FlareRecording
 from brighteyes_mcs.storage.raw import convert_raw_acquisition
@@ -330,6 +331,10 @@ def test_repeated_dfd_acquisition_restores_all_preview_planes_before_first_chann
     rgb = np.full((2, 3, 3), 456, dtype=np.uint64)
     previous_histogram = np.full(91, 10000, dtype=np.uint64)
     previous_records, previous_seconds, previous_generation = 24, 0.02, 3
+    record_seconds = c["dwell"] * c["bins_per_pixel"] / 100000000
+    previous_intensity_trace = FlareTrace()
+    previous_intensity_trace.update([100, 200, 300, 400], record_seconds, 3 * record_seconds, 10,
+                                    records_per_bin=3)
     observed = []
     update = DfdPreview.update
 
@@ -349,10 +354,13 @@ def test_repeated_dfd_acquisition_restores_all_preview_planes_before_first_chann
             hcl_image=hcl, rgb_image=rgb, display_channels=(0, 1),
             dfd_hist_sum=previous_histogram, dfd_hist_records=previous_records,
             dfd_hist_seconds=previous_seconds, dfd_trace_reset_generation=previous_generation,
+            trace_state=previous_intensity_trace.snapshot(include_state=True)["trace_state"],
+            trace_reset_generation=previous_generation,
         ),
     )
     generation = previous_generation + int(reset_trace)
-    run.display_state = dict(channels=(0, 1), trace_reset_generation=generation)
+    run.display_state = dict(channels=(0, 1), trace_reset_generation=generation,
+                            trace_bin_seconds=3 * record_seconds, trace_history_seconds=10)
     result = run.run()
     assert result.get("error") is None, result
     assert observed[0][3] == (0, 1)
@@ -365,6 +373,12 @@ def test_repeated_dfd_acquisition_restores_all_preview_planes_before_first_chann
     assert observed[0][7] == generation
     assert snapshots[-1]["dfd_trace_reset_generation"] == generation
     assert snapshots[-1]["dfd_hist_records"] == snapshots[-1]["bins"] + (0 if reset_trace else previous_records)
+    intensity_records = snapshots[-1]["bins"] + (0 if reset_trace else 4)
+    assert len(snapshots[-1]["trace"]) == intensity_records // 3
+    assert snapshots[-1]["trace_state"]["pending_records"] == intensity_records % 3
+    assert snapshots[-1]["trace_reset_generation"] == generation
+    if not reset_trace:
+        assert snapshots[-1]["trace"][0] == pytest.approx(600 / (3 * record_seconds))
     np.testing.assert_array_equal(previous_histogram, 10000)
     np.testing.assert_array_equal(hcl, 0.25)
     np.testing.assert_array_equal(rgb, 456)

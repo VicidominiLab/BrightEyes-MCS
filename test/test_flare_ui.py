@@ -140,6 +140,82 @@ def test_tabs_defaults_and_inactive_controls_never_construct_flare(panel):
         assert controller.run_job is None
 
 
+def test_count_width_selectors_persist_and_freeze_during_acquisition(panel):
+    window, controller = panel
+    window.flare = controller
+    controller.selection_changed("TCP/IP - FPGA Flare")
+    ui = window.ui
+    assert controller.settings().intensity_count_bits == 32
+    assert controller.settings().dfd_count_bits == 32
+    ui.comboBox_flare_intensity_count_bits.setCurrentText("8")
+    ui.comboBox_flare_dfd_count_bits.setCurrentText("16")
+    assert controller.settings().intensity_count_bits == 8
+    assert controller.settings().dfd_count_bits == 16
+    assert "maximum 255" in ui.label_flare_count_width_status.text()
+    assert "65,535" in ui.label_flare_count_width_status.text()
+    window.configuration_helper = controller.configuration_fields()
+    values = MainWindow.getGUI_data(window)
+    assert values["flare_intensity_count_bits"] == 8
+    assert values["flare_dfd_count_bits"] == 16
+    controller._busy(True)
+    assert not ui.comboBox_flare_intensity_count_bits.isEnabled()
+    assert not ui.comboBox_flare_dfd_count_bits.isEnabled()
+    controller._busy(False)
+    assert ui.comboBox_flare_intensity_count_bits.isEnabled()
+    assert ui.comboBox_flare_dfd_count_bits.isEnabled()
+
+
+def test_old_firmware_disables_unadvertised_widths_and_decodes_register_identity(panel):
+    window, controller = panel
+    controller.selection_changed("TCP/IP - FPGA Flare")
+    controller._discovery = {"firmware": {"dfd_count_bits": [32]}}
+    controller._refresh_count_widths()
+    for name in ("intensity_count_bits", "dfd_count_bits"):
+        combo = getattr(window.ui, f"comboBox_flare_{name}")
+        assert [combo.model().item(i).isEnabled() for i in range(3)] == [False, False, True]
+    stamp = 26 << 27 | 11 << 23 | 26 << 17 | 9 << 12 | 28 << 6 | 17
+    controller._show_firmware(dict(board_firmware_version=0x10a00, firmware_version=0x10000,
+                                   firmware_timestamp=stamp, clock_hz=100000000))
+    text = window.ui.label_flare_firmware.text()
+    assert "1.10.0" in text and "2026-11-26 09:28:17" in text
+    assert "Core: 1.0.0" in text and "100 MHz" in text
+
+
+def test_flare_microimage_saturation_uses_counter_fraction_without_ni_manager(panel):
+    window, controller = panel
+    controller.selected = True
+    window.flare = controller
+    window.spad_channels, window.spad_channels_x, window.spad_channels_y = 25, 5, 5
+    window.fingerprint_mask = np.ones((5, 5))
+    window.fingerprint_widget = Mock()
+    window.fingerprint_saturation_mask = Mock()
+    window.autoscale_fingerprint = False
+    saturation = np.zeros((5, 5))
+    saturation[1, 2] = 1 / 91
+    MainWindow.draw_fingerprint(window, np.ones((5, 5)), saturation)
+    args = window.fingerprint_saturation_mask.addPoints.call_args.kwargs
+    assert args["x"] == [2.5] and args["y"] == [1.5]
+    assert args["size"] == 9
+
+
+@pytest.mark.parametrize("bits", [8, 16, 32])
+def test_render_uses_accepted_saturation_samples_and_width(preview_panel, bits):
+    window, controller = preview_panel
+    window.fingerprint_widget = Mock()
+    saturated = np.zeros(25, dtype=np.uint64)
+    saturated[0] = 2
+    controller.render(dict(
+        image=window.currentImage, bins=2, total_bins=18, receiver_bytes=120,
+        expected_bytes=2160, status={}, fingerprint=np.ones(25), trace=None,
+        fingerprint_saturation=saturated, saturation_samples=182, count_bits=bits,
+        geometry=window.getGUI_data(),
+    ))
+    fraction = window.draw_fingerprint.call_args.args[1]
+    assert fraction[0, 0] == pytest.approx(1 / 91)
+    assert not fraction[1:].any()
+    assert f"{bits}-bit" in window.fingerprint_widget.setToolTip.call_args.args[0]
+
+
 def test_enabling_flare_dfd_selects_sum(panel):
     window, controller = panel
     controller.selection_changed("TCP/IP - FPGA Flare")
@@ -247,6 +323,29 @@ def test_flare_trace_reset_bypasses_missing_fpga_worker(panel):
     window.trace_widget.clear.assert_called_once_with()
     window.trace_dfd_widget.clear.assert_called_once_with()
     window.mcs_manager.trace_reset.assert_not_called()
+
+
+@pytest.mark.parametrize("previously_selected", [False, True])
+def test_selecting_flare_with_existing_process_pool_keeps_controls_picklable(panel, monkeypatch, tmp_path,
+                                                                           previously_selected):
+    from test.test_flare_process import read_desired_with_io_lock
+
+    _, controller = panel
+    monkeypatch.setenv("BRIGHTEYES_LOG_DIR", str(tmp_path))
+    monkeypatch.setattr(controller, "_ensure_processes", FlareController._ensure_processes.__get__(controller))
+    if previously_selected:
+        controller.selection_changed("TCP/IP - FPGA Flare")
+    controller._ensure_processes()
+    pool, manager = controller._process_pool, controller._ipc_manager
+    controller.selection_changed("FPGA SPAD")
+    controller.selection_changed("TCP/IP - FPGA Flare")
+    controller.live_controls.request({"laser_1_enable": 1})
+    controller._ensure_processes()
+    assert controller._process_pool is pool
+    assert controller._ipc_manager is manager
+    assert pool.submit(read_desired_with_io_lock, controller.live_controls).result(timeout=20) == {
+        "laser_1_enable": 1,
+    }
 
 
 @pytest.mark.parametrize("channels", [25, 49])
@@ -748,10 +847,12 @@ def test_only_continuing_preview_passes_previous_image_to_next_run(
     previous_hcl = np.full((2, 3, 3), 0.5)
     previous_rgb = np.full((2, 3, 3), 321, dtype=np.uint64)
     previous_trace = np.full(91, 10000, dtype=np.uint64)
+    previous_intensity_trace = dict(elapsed=0.02, pending_counts=123, pending_records=2)
     controller.last_snapshot = {"image": previous, "hcl_image": previous_hcl,
                                 "rgb_image": previous_rgb, "display_channels": (0, 1),
                                 "dfd_hist_sum": previous_trace, "dfd_hist_records": 24,
-                                "dfd_hist_seconds": 0.02, "dfd_trace_reset_generation": 3}
+                                "dfd_hist_seconds": 0.02, "dfd_trace_reset_generation": 3,
+                                "trace_state": previous_intensity_trace, "trace_reset_generation": 3}
     with (
         patch("brighteyes_mcs.ui.controllers.flare.FlareJob") as job,
         patch("brighteyes_mcs.hardware.flare.FlareClient"),
@@ -774,12 +875,31 @@ def test_only_continuing_preview_passes_previous_image_to_next_run(
             assert restored["dfd_hist_records"] == 24
             assert restored["dfd_hist_seconds"] == 0.02
             assert restored["dfd_trace_reset_generation"] == 3
+            assert restored["trace_state"] is previous_intensity_trace
+            assert restored["trace_reset_generation"] == 3
             window.im_widget.clear.assert_not_called()
         else:
             assert acquisition.call_args.kwargs["initial_preview"] is None
             assert controller.last_snapshot is None
             window.im_widget.clear.assert_called_once_with()
             np.testing.assert_array_equal(window.currentImage, 0)
+        controller.runner = controller.run_job = None
+
+
+def test_preview_session_identity_and_start_time_survive_stack_restart(preview_panel):
+    window, controller = preview_panel
+    with patch("brighteyes_mcs.ui.controllers.flare.FlareJob") as job:
+        job.return_value.isRunning.return_value = False
+        controller.begin(True)
+        assert window.preview_run_id == 1
+        assert window.last_preview_started_at == "now"
+        window._set_program_state.reset_mock()
+        window._make_status_timestamp.reset_mock()
+        controller.begin(True, continuing=True)
+        assert window.preview_run_id == 1
+        assert window.last_preview_started_at == "now"
+        window._set_program_state.assert_not_called()
+        window._make_status_timestamp.assert_not_called()
         controller.runner = controller.run_job = None
 
 

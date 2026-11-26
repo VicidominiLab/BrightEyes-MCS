@@ -13,15 +13,16 @@ def records_per_trace_bin(bin_seconds, record_seconds):
 
 
 class FlareTrace:
-    def __init__(self):
-        self.times = deque(maxlen=100000)
-        self.rates = deque(maxlen=100000)
-        self.elapsed = 0.0
-        self.pending_counts = 0.0
-        self.pending_seconds = 0.0
-        self.pending_records = 0
-        self.bin_seconds = None
-        self.records_per_bin = None
+    def __init__(self, initial_state=None):
+        state = initial_state or {}
+        self.times = deque(state.get("trace_times", ()), maxlen=100000)
+        self.rates = deque(state.get("trace", ()), maxlen=100000)
+        self.elapsed = state.get("elapsed", 0.0)
+        self.pending_counts = state.get("pending_counts", 0.0)
+        self.pending_seconds = state.get("pending_seconds", 0.0)
+        self.pending_records = state.get("pending_records", 0)
+        self.bin_seconds = state.get("bin_seconds")
+        self.records_per_bin = state.get("records_per_bin")
 
     def update(self, counts, durations, bin_seconds, history_seconds, *, records_per_bin=None):
         bin_seconds = max(float(bin_seconds), 1e-12)
@@ -67,5 +68,14 @@ class FlareTrace:
         self.pending_counts = self.pending_seconds = 0.0
         self.pending_records = 0
 
-    def snapshot(self):
-        return dict(trace=np.asarray(self.rates), trace_times=np.asarray(self.times))
+    def snapshot(self, *, include_state=False):
+        snapshot = dict(trace=np.asarray(self.rates), trace_times=np.asarray(self.times))
+        if include_state:
+            # Include the unfinished bin so short preview scans can contribute
+            # to a trace bin spanning multiple finite acquisitions.
+            snapshot["trace_state"] = dict(
+                snapshot, elapsed=self.elapsed, pending_counts=self.pending_counts,
+                pending_seconds=self.pending_seconds, pending_records=self.pending_records,
+                bin_seconds=self.bin_seconds, records_per_bin=self.records_per_bin,
+            )
+        return snapshot

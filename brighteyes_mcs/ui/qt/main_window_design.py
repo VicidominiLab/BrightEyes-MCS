@@ -836,6 +836,38 @@ class Ui_MainWindowDesign(object):
 
         self.gridLayout_flare_settings.addWidget(self.label_flare_reference_decimation_status, 11, 0, 1, 2)
 
+        self.label_flare_intensity_count_bits = QLabel(self.tab_fpga_flare)
+        self.label_flare_intensity_count_bits.setObjectName(u"label_flare_intensity_count_bits")
+
+        self.gridLayout_flare_settings.addWidget(self.label_flare_intensity_count_bits, 12, 0, 1, 1)
+
+        self.comboBox_flare_intensity_count_bits = QComboBox(self.tab_fpga_flare)
+        self.comboBox_flare_intensity_count_bits.addItem("")
+        self.comboBox_flare_intensity_count_bits.addItem("")
+        self.comboBox_flare_intensity_count_bits.addItem("")
+        self.comboBox_flare_intensity_count_bits.setObjectName(u"comboBox_flare_intensity_count_bits")
+
+        self.gridLayout_flare_settings.addWidget(self.comboBox_flare_intensity_count_bits, 12, 1, 1, 1)
+
+        self.label_flare_dfd_count_bits = QLabel(self.tab_fpga_flare)
+        self.label_flare_dfd_count_bits.setObjectName(u"label_flare_dfd_count_bits")
+
+        self.gridLayout_flare_settings.addWidget(self.label_flare_dfd_count_bits, 13, 0, 1, 1)
+
+        self.comboBox_flare_dfd_count_bits = QComboBox(self.tab_fpga_flare)
+        self.comboBox_flare_dfd_count_bits.addItem("")
+        self.comboBox_flare_dfd_count_bits.addItem("")
+        self.comboBox_flare_dfd_count_bits.addItem("")
+        self.comboBox_flare_dfd_count_bits.setObjectName(u"comboBox_flare_dfd_count_bits")
+
+        self.gridLayout_flare_settings.addWidget(self.comboBox_flare_dfd_count_bits, 13, 1, 1, 1)
+
+        self.label_flare_count_width_status = QLabel(self.tab_fpga_flare)
+        self.label_flare_count_width_status.setObjectName(u"label_flare_count_width_status")
+        self.label_flare_count_width_status.setWordWrap(True)
+
+        self.gridLayout_flare_settings.addWidget(self.label_flare_count_width_status, 14, 0, 1, 2)
+
 
         self.verticalLayout_flare.addLayout(self.gridLayout_flare_settings)
 
@@ -868,6 +900,13 @@ class Ui_MainWindowDesign(object):
 
 
         self.verticalLayout_flare.addLayout(self.horizontalLayout_flare_commands)
+
+        self.label_flare_firmware = QLabel(self.tab_fpga_flare)
+        self.label_flare_firmware.setObjectName(u"label_flare_firmware")
+        self.label_flare_firmware.setWordWrap(True)
+        self.label_flare_firmware.setTextInteractionFlags(Qt.TextSelectableByMouse)
+
+        self.verticalLayout_flare.addWidget(self.label_flare_firmware)
 
         self.label_flare_status = QLabel(self.tab_fpga_flare)
         self.label_flare_status.setObjectName(u"label_flare_status")
@@ -2805,6 +2844,7 @@ class Ui_MainWindowDesign(object):
         self.spinBox_timeresolution.setObjectName(u"spinBox_timeresolution")
         self.spinBox_timeresolution.setKeyboardTracking(False)
         self.spinBox_timeresolution.setDecimals(4)
+        self.spinBox_timeresolution.setMinimum(0.000100000000000)
         self.spinBox_timeresolution.setMaximum(10000000000000.000000000000000)
         self.spinBox_timeresolution.setValue(1.000000000000000)
 
@@ -4961,6 +5001,8 @@ class Ui_MainWindowDesign(object):
         self.tabWidget.setCurrentIndex(0)
         self.tabWidget_circular.setCurrentIndex(2)
         self.tabWidget_2.setCurrentIndex(0)
+        self.comboBox_flare_intensity_count_bits.setCurrentIndex(2)
+        self.comboBox_flare_dfd_count_bits.setCurrentIndex(2)
         self.tabWidget_3.setCurrentIndex(1)
         self.tabWidget_4.setCurrentIndex(0)
         self.comboBox_pispad23_verbosity.setCurrentIndex(1)
@@ -5136,11 +5178,29 @@ class Ui_MainWindowDesign(object):
         self.spinBox_flare_reference_decimation.setToolTip(QCoreApplication.translate("MainWindowDesign", u"Retain 1 in N reference triggers. Applies at the next acquisition start; calibration stays full-rate. Default 101 preserves phase coverage. Counts and rates show retained events.", None))
 #endif // QT_CONFIG(tooltip)
         self.label_flare_reference_decimation_status.setText(QCoreApplication.translate("MainWindowDesign", u"Flare DFD reference counting", None))
+        self.label_flare_intensity_count_bits.setText(QCoreApplication.translate("MainWindowDesign", u"Intensity counter bits", None))
+        self.comboBox_flare_intensity_count_bits.setItemText(0, QCoreApplication.translate("MainWindowDesign", u"8", None))
+        self.comboBox_flare_intensity_count_bits.setItemText(1, QCoreApplication.translate("MainWindowDesign", u"16", None))
+        self.comboBox_flare_intensity_count_bits.setItemText(2, QCoreApplication.translate("MainWindowDesign", u"32", None))
+
+#if QT_CONFIG(tooltip)
+        self.comboBox_flare_intensity_count_bits.setToolTip(QCoreApplication.translate("MainWindowDesign", u"Counts per detector per time bin. Requires advertised firmware support. Overflow stops the acquisition; reset and reconfigure to recover.", None))
+#endif // QT_CONFIG(tooltip)
+        self.label_flare_dfd_count_bits.setText(QCoreApplication.translate("MainWindowDesign", u"DFD counter bits", None))
+        self.comboBox_flare_dfd_count_bits.setItemText(0, QCoreApplication.translate("MainWindowDesign", u"8", None))
+        self.comboBox_flare_dfd_count_bits.setItemText(1, QCoreApplication.translate("MainWindowDesign", u"16", None))
+        self.comboBox_flare_dfd_count_bits.setItemText(2, QCoreApplication.translate("MainWindowDesign", u"32", None))
+
+#if QT_CONFIG(tooltip)
+        self.comboBox_flare_dfd_count_bits.setToolTip(QCoreApplication.translate("MainWindowDesign", u"Counts per detector per phase bin, including extra and reference channels. Requires advertised firmware support. Overflow stops the acquisition.", None))
+#endif // QT_CONFIG(tooltip)
+        self.label_flare_count_width_status.setText(QCoreApplication.translate("MainWindowDesign", u"32-bit counters (default)", None))
         self.pushButton_flare_connect.setText(QCoreApplication.translate("MainWindowDesign", u"Connect", None))
         self.pushButton_flare_disconnect.setText(QCoreApplication.translate("MainWindowDesign", u"Disconnect", None))
         self.pushButton_flare_status.setText(QCoreApplication.translate("MainWindowDesign", u"Status", None))
         self.pushButton_flare_stop.setText(QCoreApplication.translate("MainWindowDesign", u"Stop (hold outputs)", None))
         self.pushButton_flare_reset.setText(QCoreApplication.translate("MainWindowDesign", u"Reset (zero outputs)", None))
+        self.label_flare_firmware.setText(QCoreApplication.translate("MainWindowDesign", u"Firmware: connect to read version and build date", None))
         self.label_flare_status.setText(QCoreApplication.translate("MainWindowDesign", u"Disconnected. Master supports finite raster scans and DFD with laser sequencing. Slave timing, ADC and TTM are unavailable.", None))
         self.checkBox_flare_dummy.setText(QCoreApplication.translate("MainWindowDesign", u"Synthetic detector events (physical inputs and outputs remain active)", None))
         self.lineEdit_flare_register.setPlaceholderText(QCoreApplication.translate("MainWindowDesign", u"Register name or 0x address", None))

@@ -1,4 +1,4 @@
-"""Capability-gated firmware 1.9 single-output scans with PL circular arrays."""
+"""Capability-gated firmware 1.9/1.10 scans and count-width negotiation."""
 
 import math
 
@@ -11,7 +11,7 @@ CIRCULAR_FIELDS = {
 }
 FIELDS = CIRCULAR_FIELDS | {
     "acquisition_mode", "dma1_stream_enable", "dma2_stream_enable", "scan_position_source",
-    "dfd_scope", "dfd_trigger_group_count", "dfd_count_bits", "z_start", "z_step",
+    "dfd_scope", "dfd_trigger_group_count", "dfd_count_bits", "intensity_count_bits", "z_start", "z_step",
 }
 COUNTING_FIELDS = {"physical_mask", "detector_fpga_holdoff_cycles", "laser_enable_mask", "laser_excitation_sequence"}
 
@@ -23,8 +23,15 @@ def supported(firmware):
 def scoped(configuration):
     # Common accepted intensity metadata also carries the inactive DFD settings.
     if "stream_format" in configuration:
-        return configuration["stream_format"] == "DFD3"
-    return configuration.get("acquisition_mode") == "dfd" and configuration.get("dfd_count_bits") == 32
+        return configuration["stream_format"] in ("DFD3", "DFD4")
+    return configuration.get("acquisition_mode") == "dfd" and "dfd_count_bits" in configuration
+
+
+def validate_widths(configuration, firmware):
+    for name in ("intensity_count_bits", "dfd_count_bits"):
+        bits = configuration.get(name, 32)
+        if type(bits) is not int or bits not in (8, 16, 32) or bits not in firmware.get(name, [32]):
+            raise ValueError(f"Firmware does not advertise {name}={bits}")
 
 
 def circular_counts(c):
@@ -50,7 +57,12 @@ def record_count(c):
 
 def configure(c, values, firmware):
     """Send no new keys to older services, including false capability flags."""
+    widths = {name: values.get(f"flare_{name}", c.get(name, 32))
+              for name in ("intensity_count_bits", "dfd_count_bits")}
     if not supported(firmware):
+        active_width = "dfd_count_bits" if c.get("acquisition_mode") == "dfd" else "intensity_count_bits"
+        if widths[active_width] != 32:
+            raise ValueError("Selectable count widths require Flare 1.10 firmware")
         if values.get("circular_active"):
             raise ValueError("PL circular scanning requires FLARE multi-DMA ABI 3")
         return c
@@ -60,6 +72,10 @@ def configure(c, values, firmware):
         raise ValueError(f"Firmware does not advertise {mode} acquisition")
     c = dict(c, acquisition_mode=mode, dma1_stream_enable=int(not dfd),
              dma2_stream_enable=int(dfd), scan_position_source="PL_SCAN")
+    validate_widths(widths, firmware)
+    # Older V3 services do not accept the intensity selector.
+    if "intensity_count_bits" in firmware:
+        c["intensity_count_bits"] = widths["intensity_count_bits"]
     enabled = bool(values.get("circular_active"))
     points = int(values.get("circular_points", 1)) if enabled else 1
     circles = int(values.get("circular_repetition", 1)) if enabled else 1
@@ -75,16 +91,19 @@ def configure(c, values, firmware):
             raise ValueError(f"Circular {axis.upper()} requires one finite voltage per point")
         c[f"circular_scan_{axis}_volts"] = [round(float(v) * 32768 / 10) for v in volts]
     if dfd:
-        if ("DFD3" not in firmware.get("supported_dfd_formats", []) or
-                32 not in firmware.get("dfd_count_bits", []) or
+        bits = widths["dfd_count_bits"]
+        if (("DFD3" if bits == 32 else "DFD4") not in firmware.get("supported_dfd_formats", []) or
+                bits not in firmware.get("dfd_count_bits", []) or
                 "circular_point" not in firmware.get("dfd_scopes", [])):
-            raise ValueError("DFD requires advertised DFD3 uint32 circular-point scope")
-        c.update(dfd_scope="circular_point", dfd_trigger_group_count=1, dfd_count_bits=32)
+            raise ValueError("DFD requires the advertised count format and circular-point scope")
+        c.update(dfd_scope="circular_point", dfd_trigger_group_count=1, dfd_count_bits=bits)
         # The V3 service accepts old trigger aliases but does not echo them.
         c.pop("dfd_trigger", None)
         c.pop("dfd_dwell_time_cycles_120mhz", None)
     elif any(f"laser_{i + 1}_enable" in values for i in range(4)):
         c["laser_enable_mask"] = sum(1 << i for i in range(4) if values.get(f"laser_{i + 1}_enable"))
+    if "intensity_count_bits" in firmware:
+        c["dfd_count_bits"] = widths["dfd_count_bits"]
     return c
 
 
@@ -93,6 +112,9 @@ def validate_request(c):
     from .dfd import validate_dfd_request
 
     dfd = c.get("acquisition_mode") == "dfd"
+    for name in ("intensity_count_bits", "dfd_count_bits"):
+        if name in c and (type(c[name]) is not int or c[name] not in (8, 16, 32)):
+            raise ValueError(f"{name} must be 8, 16 or 32")
     if c.get("acquisition_mode") not in ("normal", "dfd"):
         raise ValueError("FLARE currently supports normal or DFD single-output acquisition")
     if (c.get("dma1_stream_enable"), c.get("dma2_stream_enable")) != ((0, 1) if dfd else (1, 0)):
@@ -117,13 +139,14 @@ def validate_request(c):
                 raise ValueError(f"Circular {axis.upper()} scan exceeds physical DAC range")
     base = {k: v for k, v in c.items() if k not in FIELDS}
     if dfd:
-        if (c.get("dfd_scope"), c.get("dfd_trigger_group_count"), c.get("dfd_count_bits")) != ("circular_point", 1, 32):
-            raise ValueError("The current GUI requires ungrouped circular-point DFD3 windows")
+        if (c.get("dfd_scope"), c.get("dfd_trigger_group_count")) != ("circular_point", 1):
+            raise ValueError("The current GUI requires ungrouped circular-point DFD windows")
         base["acquisition_mode"] = "dfd"
+        base["dfd_count_bits"] = c["dfd_count_bits"]
         base.setdefault("dfd_trigger", "pixel_end")
         base.setdefault("dfd_dwell_time_cycles_120mhz", 0)
         validate_dfd_request(base)
-        if c["packet_records"] > ScopeLayout(c["channels"], record_count(c)).max_packet_records:
+        if c["packet_records"] > ScopeLayout(c["channels"], record_count(c), count_bits=c["dfd_count_bits"]).max_packet_records:
             raise ValueError("DFD3 packet exceeds the DMA byte limit")
     else:
         validate_configuration({k: v for k, v in base.items() if k not in COUNTING_FIELDS})
@@ -161,7 +184,12 @@ def validate_accepted(requested, accepted, clock_hz=None):
             raise ValueError("Accepted circular dimensions differ from request")
     count = record_count(requested)
     dfd = requested["acquisition_mode"] == "dfd"
-    size = ScopeLayout(requested["channels"], count).record_bytes if dfd else (120 if requested["channels"] == 25 else 216)
+    from .config import bin_bytes
+    bits = requested.get("dfd_count_bits" if dfd else "intensity_count_bits", 32)
+    size = ScopeLayout(requested["channels"], count, count_bits=bits).record_bytes if dfd else bin_bytes(requested["channels"], bits)
+    expected_format = ("DFD3" if bits == 32 else "DFD4") if dfd else ("FLR4" if bits == 32 else "FLR5")
+    if accepted.get("stream_format") != expected_format or accepted.get("count_bits", 32 if not dfd else None) != bits:
+        raise ValueError("Accepted FLARE count width or stream format differs from request")
     if (accepted.get("dma"), accepted.get("active_stream_mask"), accepted.get("total_records"), accepted.get("total_bytes"), accepted.get("record_bytes")) != (2 if dfd else 1, 2 if dfd else 1, count, count * size, size):
         raise ValueError("Accepted FLARE DMA or stream lengths disagree with requested scan")
     if not dfd and accepted.get("bins_per_pixel") != expanded_bins(requested):
@@ -198,5 +226,11 @@ def validate_completion(status, run_id, accepted):
             stream.get("complete") is not True or
             stream.get("bytes_sent") != accepted["total_bytes"] or
             any(stream.get(k, 0) for k in ("stream_error", "acquisition_error")) or
-            channel.get("error", 0) or status.get("positions", {}).get("error", 0)):
+            channel.get("error", 0) or status.get("positions", {}).get("error", 0) or
+            count_overflow(status)):
         raise ValueError("FLARE scan/DMA completion was not confirmed")
+
+
+def count_overflow(status):
+    return any(any(source.get("count_overflow", {}).values())
+               for source in (status, status.get("stream") or {}))

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
-"""SCP1/DFD3 decoder ported from brighteyes-flare/software/dfd_scope_format.py.
+"""SCP1/DFD3/DFD4 decoder ported from brighteyes-flare/software/dfd_scope_format.py.
 
-Source contract: firmware 1.9, 2026-11-03; MIT licensed.
+Source contract: firmware 1.10, 2026-11-26; MIT licensed.
 """
 
 from dataclasses import dataclass
@@ -19,6 +19,7 @@ class ScopeLayout:
     detector_channels: int
     total_records: int
     histogram_bins: int = 91
+    count_bits: int = 32
 
     def __post_init__(self):
         if type(self.detector_channels) is not int or self.detector_channels not in (25, 49):
@@ -27,6 +28,8 @@ class ScopeLayout:
             raise ValueError("invalid DFD3 record count")
         if self.histogram_bins != 91:
             raise ValueError("unsupported DFD3 phase profile")
+        if type(self.count_bits) is not int or self.count_bits not in (8, 16, 32):
+            raise ValueError("unsupported DFD count width")
 
     @property
     def stream_channels(self):
@@ -34,11 +37,24 @@ class ScopeLayout:
 
     @property
     def padded_channels(self):
-        return (self.stream_channels + 3) // 4 * 4
+        alignment = max(4, 64 // self.count_bits)
+        return (self.stream_channels + alignment - 1) // alignment * alignment
+
+    @property
+    def magic(self):
+        return DFD_MAGIC if self.count_bits == 32 else 0x44464434
+
+    @property
+    def format_version(self):
+        return 3 if self.count_bits == 32 else 4
+
+    @property
+    def dtype(self):
+        return f"<u{self.count_bits // 8}"
 
     @property
     def payload_words(self):
-        return self.histogram_bins * self.padded_channels // 2
+        return self.histogram_bins * self.padded_channels * self.count_bits // 64
 
     @property
     def record_bytes(self):
@@ -54,15 +70,16 @@ class ScopeLayout:
 
     @classmethod
     def from_metadata(cls, metadata):
-        if (
-            metadata.get("stream_format") != "DFD3"
-            or metadata.get("stream_format_version") != 3
-            or metadata.get("count_bits") != 32
-        ):
-            raise ValueError("expected scoped uint32 DFD3 metadata")
         result = cls(
-            metadata["detector_channels"], metadata["total_records"], metadata["histogram_bins"]
+            metadata["detector_channels"], metadata["total_records"], metadata["histogram_bins"],
+            metadata.get("count_bits", 32),
         )
+        if (
+            metadata.get("stream_format") != f"DFD{result.format_version}"
+            or metadata.get("stream_format_version") != result.format_version
+            or metadata.get("count_bits") != result.count_bits
+        ):
+            raise ValueError("expected negotiated scoped DFD3/DFD4 metadata")
         for key, value in dict(
             record_bytes=result.record_bytes,
             total_bytes=result.total_bytes,
@@ -93,7 +110,7 @@ class ScopeRecord:
     def counts(self, layout):
         import numpy as np
 
-        return np.frombuffer(self.payload, dtype="<u4").reshape(
+        return np.frombuffer(self.payload, dtype=layout.dtype).reshape(
             layout.histogram_bins, layout.padded_channels
         )[:, : layout.stream_channels]
 
@@ -141,15 +158,15 @@ class ScopeDecoder:
             if head[5] < head[4]:
                 raise ValueError("invalid exposure interval")
             if (
-                head[13] & 0xFFFFFFFF != DFD_MAGIC
-                or head[14] != (32 << 32 | 91)
+                head[13] & 0xFFFFFFFF != layout.magic
+                or head[14] != (layout.count_bits << 32 | 91)
                 or head[15] != (payload_words << 32 | layout.detector_channels)
             ):
                 raise ValueError("inconsistent scope layout")
             if self.trajectory_id is not None and head[13] >> 32 != self.trajectory_id:
                 raise ValueError("DFD trajectory mismatch")
             inner = struct.unpack_from("<5Q", raw, HEADER_WORDS * 8)
-            if inner[0] != (DFD_MAGIC << 32 | stream_channels << 16 | 91) or inner[1] != head[1]:
+            if inner[0] != (layout.magic << 32 | stream_channels << 16 | 91) or inner[1] != head[1]:
                 raise ValueError("inconsistent histogram identity")
             if inner[4] != (payload_words << 32 | int(bool(flags & 1))):
                 raise ValueError("inconsistent histogram length/partial flag")
@@ -159,7 +176,7 @@ class ScopeDecoder:
             # Scan each padding column with a native iterator. Zero is invariant
             # under byte order, so this check remains valid on either endian.
             # All phase bins are checked, without requiring numpy here.
-            words = memoryview(payload).cast("I")
+            words = memoryview(payload).cast({8: "B", 16: "H", 32: "I"}[layout.count_bits])
             for channel in range(stream_channels, padded_channels):
                 if any(words[channel::padded_channels]):
                     raise ValueError("nonzero DFD3 padding")

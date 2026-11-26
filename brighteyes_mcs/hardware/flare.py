@@ -2,6 +2,7 @@
 
 import logging
 import os
+from datetime import datetime
 from urllib.parse import quote
 
 import requests
@@ -12,6 +13,26 @@ log = logging.getLogger(__name__)
 
 class FlareError(RuntimeError):
     pass
+
+
+def decode_firmware_version(value):
+    """Decode the register's major:16, minor:8, patch:8 fields."""
+    if type(value) is not int or not 0 <= value <= 0xFFFFFFFF:
+        return "Unknown"
+    return f"{value >> 16}.{(value >> 8) & 255}.{value & 255}"
+
+
+def decode_firmware_timestamp(value):
+    """Decode the packed build-local calendar register (no timezone encoded)."""
+    if type(value) is not int or not 0 < value <= 0xFFFFFFFF:
+        return "Unknown"
+    try:
+        build = datetime(2000 + ((value >> 17) & 63), (value >> 23) & 15,
+                         (value >> 27) & 31, (value >> 12) & 31,
+                         (value >> 6) & 63, value & 63)
+    except ValueError:
+        return "Unknown"
+    return build.isoformat(sep=" ")
 
 
 def resolve_register_name(name, catalog):

@@ -91,8 +91,6 @@ def main(argv=None):
 
 
 def _run_application(argv):
-    from ..logging_setup import logger
-
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
@@ -102,6 +100,7 @@ def _run_application(argv):
     from ..ui.qt.first_run import maybe_run_first_run_setup
     from ..ui.qt.qt_locale import install_scientific_locale
     from ..ui.qt.action_logging import UserActionFilter
+    from ..ui.qt.exception_handler import install_gui_exception_handler
 
     argv, force_setup, skip_setup = _startup_options(argv)
     if any(platform.win32_ver()):
@@ -120,32 +119,21 @@ def _run_application(argv):
     app.setWindowIcon(QIcon(str(resource_path("images/icon.ico"))))
     app.setStyle("Fusion")
     app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
-    if not skip_setup:
-        maybe_run_first_run_setup(force=force_setup)
-    window = MainWindow(argv)
-    original_excepthook = sys.excepthook
-
-    def shutdown_after_unhandled_exception(exception_type, exception, traceback):
-        logger.critical(
-            "Unhandled application exception",
-            exc_info=(exception_type, exception, traceback),
-        )
-        try:
-            window.shutdown()
-        finally:
-            app.exit(1)
-            original_excepthook(exception_type, exception, traceback)
-
-    sys.excepthook = shutdown_after_unhandled_exception
-    app.aboutToQuit.connect(window.shutdown)
-    atexit.register(window.shutdown)
+    restore_gui_exceptions = install_gui_exception_handler(app)
     try:
-        window.show()
-        return app.exec()
+        if not skip_setup:
+            maybe_run_first_run_setup(force=force_setup)
+        window = MainWindow(argv)
+        app.aboutToQuit.connect(window.shutdown)
+        atexit.register(window.shutdown)
+        try:
+            window.show()
+            return app.exec()
+        finally:
+            window.shutdown()
+            atexit.unregister(window.shutdown)
     finally:
-        window.shutdown()
-        atexit.unregister(window.shutdown)
-        sys.excepthook = original_excepthook
+        restore_gui_exceptions()
 
 
 __all__ = ["main"]

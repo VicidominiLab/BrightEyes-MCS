@@ -40,6 +40,13 @@ def request(dfd=True, channels=25, points=3, circles=2, **changes):
     return configuration_from_gui(values, 100000000, FlareSettings(), firmware=FIRMWARE)
 
 
+@pytest.mark.parametrize("dfd", [False, True])
+def test_modern_time_resolution_reports_minimum_before_configuring(dfd):
+    with pytest.raises(ValueError, match=r"0\.25 us rounds to 25 fabric clock cycles at 100 MHz; supported range is 0\.32"):
+        request(dfd=dfd, time_resolution=0.25)
+    assert request(dfd=dfd, time_resolution=0.32)["dwell"] == 32
+
+
 def accepted(c):
     dfd = c["acquisition_mode"] == "dfd"
     count = v19.record_count(c)

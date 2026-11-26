@@ -6,6 +6,8 @@ import math
 
 
 log = logging.getLogger(__name__)
+MIN_DWELL_CYCLES = 32
+MAX_DWELL_CYCLES = 2**31 - 1
 
 
 @dataclass(frozen=True)
@@ -20,8 +22,13 @@ class FlareSettings:
     buffer_seconds: float = 0.25
     timeout_seconds: float = 2.0
     http_timeout_seconds: float = 5.0
+    intensity_count_bits: int = 32
+    dfd_count_bits: int = 32
 
     def validate(self):
+        for name in ("intensity_count_bits", "dfd_count_bits"):
+            if type(getattr(self, name)) is not int or getattr(self, name) not in (8, 16, 32):
+                raise ValueError(f"{name} must be 8, 16 or 32")
         if not self.host.strip() or any(c in self.host for c in "/?#@"):
             raise ValueError("Flare host must be a hostname or IP address")
         for name, low, high in (
@@ -84,7 +91,7 @@ def validate_configuration(config):
         raise ValueError("Flare requires a complete supported scan configuration")
     for name in ("pixels", "lines", "frames", "repetitions", "bins_per_pixel"):
         _integer(name, config[name], 1, 2**31 - 1)
-    _integer("dwell", config["dwell"], 32, 2**31 - 1)
+    _integer("dwell", config["dwell"], MIN_DWELL_CYCLES, MAX_DWELL_CYCLES)
     _integer("packet_bins", config["packet_bins"], 1, 4096)
     _integer("dummy", config["dummy"], 0, 1)
     _integer("channels", config["channels"], 25, 49)
@@ -102,7 +109,7 @@ def validate_configuration(config):
 
 
 def total_bins(config):
-    if "dma1_stream_enable" in config or config.get("stream_format") == "DFD3":
+    if "dma1_stream_enable" in config or config.get("stream_format") in ("DFD3", "DFD4"):
         from .v19 import record_count
         return record_count(config)
     return math.prod(
@@ -115,13 +122,15 @@ def stream_parameters(config):
     if config.get("acquisition_mode") == "dfd":
         from .dfd import layout_for
         return layout_for(config).record_bytes, config["dwell"] * config["bins_per_pixel"], config["packet_records"]
-    return bin_bytes(config["channels"]), config["dwell"], config["packet_bins"]
+    return bin_bytes(config["channels"], config.get("count_bits", config.get("intensity_count_bits", 32))), config["dwell"], config["packet_bins"]
 
 
-def bin_bytes(channels):
+def bin_bytes(channels, count_bits=32):
     if channels not in (25, 49):
         raise ValueError("Unsupported Flare channel count")
-    return 120 if channels == 25 else 216
+    if type(count_bits) is not int or count_bits not in (8, 16, 32):
+        raise ValueError("Unsupported Flare count width")
+    return 16 + 8 * math.ceil(channels * count_bits / 64)
 
 
 def check_transport(config, clock_hz, settings):
@@ -212,13 +221,24 @@ def configuration_from_gui(values, clock_hz, settings, *, preview=False, dummy=F
     ]
     if unsupported:
         raise ValueError("Flare does not support: " + ", ".join(unsupported))
+    time_resolution_us = float(values["time_resolution"])
+    if not math.isfinite(time_resolution_us) or time_resolution_us <= 0:
+        raise ValueError("Flare time resolution must be finite and positive (in us)")
+    dwell = round(time_resolution_us * 1e-6 * clock_hz)
+    if not MIN_DWELL_CYCLES <= dwell <= MAX_DWELL_CYCLES:
+        raise ValueError(
+            f"Flare time resolution {time_resolution_us:g} us rounds to {dwell} fabric clock cycles "
+            f"at {clock_hz / 1e6:g} MHz; supported range is "
+            f"{MIN_DWELL_CYCLES * 1e6 / clock_hz:g}..{MAX_DWELL_CYCLES * 1e6 / clock_hz:g} us "
+            f"({MIN_DWELL_CYCLES}..{MAX_DWELL_CYCLES} cycles)"
+        )
     c = {
         "pixels": int(values["nx"]),
         "lines": int(values["ny"]),
         "frames": int(values["nframe"]),
         "repetitions": 1 if preview else int(values["nrep"]),
         "bins_per_pixel": int(values["timebin_per_pixel"]),
-        "dwell": round(float(values["time_resolution"]) * 1e-6 * clock_hz),
+        "dwell": dwell,
         "packet_bins": settings.packet_bins or 1,
         "channels": int(values["spad_channels"]),
         "dummy": int(dummy),
@@ -231,7 +251,8 @@ def configuration_from_gui(values, clock_hz, settings, *, preview=False, dummy=F
         from .dfd import dfd_configuration
         c = dfd_configuration(c, values, firmware=firmware)
     from .v19 import configure, supported
-    c = configure(c, values, firmware or {})
+    c = configure(c, dict(values, flare_intensity_count_bits=settings.intensity_count_bits,
+                         flare_dfd_count_bits=settings.dfd_count_bits), firmware or {})
     if supported(firmware or {}):
         c.update(z_start=registers["axis_start_offset_volts"][2], z_step=registers["axis_calibration_volts_per_step"][2])
     c = validate_configuration(c)

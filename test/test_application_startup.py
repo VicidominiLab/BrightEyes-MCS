@@ -49,6 +49,12 @@ def test_full_window_startup_and_plot_signals(tmp_path, log_directory_available)
                     assert self.init_ready and self.guiReadyFlag
                     assert not self._shutdown_started and not self._shutdown_complete
                     assert not self.mcs_manager.is_connected
+                    resolution = self.ui.spinBox_timeresolution
+                    assert resolution.minimum() > 0
+                    resolution.setValue(0)
+                    assert resolution.value() == resolution.minimum()
+                    self.trace_parameters_changed()
+                    resolution.setValue(1)
                     assert len(self._register_browsers) == 3
                     workspace = self.register_workspace
                     assert workspace.editor_tabs.count() == 3
@@ -292,3 +298,63 @@ def test_full_window_startup_and_plot_signals(tmp_path, log_directory_available)
     assert "ACTION_FAILED" not in content, content
     assert "Unhandled application exception" not in content, content
     assert "Traceback" not in result.stderr, result.stderr
+
+
+def test_launcher_keeps_gui_running_after_callback_exceptions(tmp_path):
+    environment = os.environ.copy()
+    environment.update(
+        QT_QPA_PLATFORM="offscreen",
+        BRIGHTEYES_LOG_DIR=str(tmp_path / "logs"),
+        BRIGHTEYES_LOG_SESSION="callback-test",
+    )
+    source = textwrap.dedent("""\
+        import sys
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication, QWidget, QPushButton
+        from brighteyes_mcs.application.bootstrap import main
+        from brighteyes_mcs.ui import qt
+
+        windows = []
+        original_hook = sys.excepthook
+
+        class Window(QWidget):
+            def __init__(self, args):
+                super().__init__()
+                windows.append(self)
+                self.shutdowns = 0
+                self.errors = 0
+                self.button = QPushButton('Fail', self)
+                self.button.clicked.connect(self.fail)
+                # The hook must cover signals delivered during construction.
+                self.button.click()
+                QTimer.singleShot(0, self.fail)
+                QTimer.singleShot(50, self.check)
+
+            def fail(self):
+                self.errors += 1
+                raise ValueError('synthetic GUI callback failure')
+
+            def check(self):
+                if self.errors == 2 and self.shutdowns == 0 and self.isVisible():
+                    print('GUI_SURVIVED', flush=True)
+                QApplication.instance().quit()
+
+            def shutdown(self):
+                self.shutdowns += 1
+
+        qt.MainWindow = Window
+        result = main(['mcs', '--no-first-run'])
+        assert result == 0
+        assert windows[0].shutdowns > 0
+        assert sys.excepthook is original_hook
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", source], cwd=Path(__file__).resolve().parents[1],
+        env=environment, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "GUI_SURVIVED" in result.stdout, result.stdout + result.stderr
+    content = (tmp_path / "logs/mcs-log-callback-test.log").read_text(encoding="utf-8")
+    assert "GUI callback failed; event loop will continue" in content
+    assert "synthetic GUI callback failure" in content

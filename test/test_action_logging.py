@@ -177,3 +177,134 @@ def test_broken_input_logger_still_dispatches_button_click(session, monkeypatch)
     assert calls == ["clicked"]
     assert errors == []
     button.close()
+
+
+@pytest.mark.parametrize("level", [0, 2])
+def test_gui_callback_errors_are_reported_and_next_action_runs(session, level):
+    import sys
+    from PySide6.QtCore import QEventLoop, QTimer
+    from brighteyes_mcs.ui.qt.exception_handler import install_gui_exception_handler
+
+    app, path = session
+    logs.configure_logging(verbosity=level)
+    calls = []
+    original_hook = sys.excepthook
+    restore = install_gui_exception_handler(app)
+    handler = sys.excepthook
+    button = QPushButton("Run")
+
+    @logs.trace_action
+    def failing_slot():
+        calls.append("failed")
+        raise ZeroDivisionError("trace resolution is zero")
+
+    try:
+        button.clicked.connect(failing_slot)
+        button.click()
+        dialog = handler.dialog
+        assert dialog.isVisible() and not dialog.isModal()
+        assert "ZeroDivisionError" in dialog.informativeText()
+        assert "failing_slot" in dialog.detailedText()
+        # Repeated failures reuse the existing notice, including queued callbacks.
+        loop = QEventLoop()
+        QTimer.singleShot(0, failing_slot)
+        QTimer.singleShot(10, loop.quit)
+        assert loop.exec() == 0
+        assert handler.dialog is dialog
+        button.clicked.disconnect(failing_slot)
+        button.clicked.connect(lambda: calls.append("continued"))
+        button.click()
+        assert calls == ["failed", "failed", "continued"]
+        if level:
+            assert "GUI callback failed; event loop will continue" in path.read_text()
+        dialog.accept()
+        assert handler.dialog is None
+        button.clicked.disconnect()
+        button.clicked.connect(failing_slot)
+        button.click()
+        assert handler.dialog is not None
+    finally:
+        button.close()
+        restore()
+    assert sys.excepthook is original_hook
+
+
+def test_error_notification_failure_does_not_escape_gui_hook(session, monkeypatch):
+    import sys
+    from brighteyes_mcs.ui.qt.exception_handler import install_gui_exception_handler
+
+    app, path = session
+    restore = install_gui_exception_handler(app)
+    handler = sys.excepthook
+
+    def broken_notice(*args):
+        raise RuntimeError("notification unavailable")
+
+    monkeypatch.setattr(handler, "_show_error", broken_notice)
+    button = QPushButton("Fail")
+
+    def failing_slot():
+        raise ValueError("original callback failure")
+
+    try:
+        button.clicked.connect(failing_slot)
+        button.click()
+        assert not handler._reporting
+        assert "original callback failure" in path.read_text()
+    finally:
+        button.close()
+        restore()
+
+
+def test_worker_exception_notice_is_created_on_gui_thread(session, monkeypatch):
+    import sys
+    import threading
+    from PySide6.QtCore import QEventLoop, QThread, QTimer
+    from brighteyes_mcs.ui.qt.exception_handler import install_gui_exception_handler
+
+    app, _ = session
+    restore = install_gui_exception_handler(app)
+    handler = sys.excepthook
+    threads = []
+    show_error = handler._show_error
+
+    def record_thread(*args):
+        threads.append(QThread.currentThread())
+        show_error(*args)
+
+    def worker_error():
+        try:
+            raise RuntimeError("worker callback failed")
+        except RuntimeError:
+            handler(*sys.exc_info())
+
+    monkeypatch.setattr(handler, "_show_error", record_thread)
+    try:
+        worker = threading.Thread(target=worker_error)
+        worker.start()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        assert threads == []
+        loop = QEventLoop()
+        QTimer.singleShot(10, loop.quit)
+        loop.exec()
+        assert threads == [app.thread()]
+        assert "worker callback failed" in handler.dialog.informativeText()
+    finally:
+        restore()
+
+
+@pytest.mark.parametrize("resolution", [0, -1, float("nan"), float("inf")])
+def test_invalid_trace_resolution_is_rejected_before_flare_update(resolution):
+    from unittest.mock import Mock
+
+    window = SimpleNamespace(
+        ui=SimpleNamespace(
+            spinBox_timeresolution=SimpleNamespace(value=lambda: resolution),
+            label_trace_total_bins=Mock(),
+        ),
+        flare=Mock(selected=True),
+    )
+    MainWindow.trace_parameters_changed(window)
+    window.ui.label_trace_total_bins.setText.assert_called_once_with("Invalid time resolution")
+    window.flare.update_display.assert_not_called()

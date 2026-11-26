@@ -50,7 +50,8 @@ def layout_for(configuration):
     if scoped(configuration):
         if "stream_format" in configuration:
             return ScopeLayout.from_metadata(configuration)
-        return ScopeLayout(configuration["channels"], record_count(configuration))
+        return ScopeLayout(configuration["channels"], record_count(configuration),
+                           count_bits=configuration.get("dfd_count_bits", 32))
     if "stream_format" in configuration:
         return Layout.from_metadata(configuration)
     return Layout(configuration["channels"], **{
@@ -167,7 +168,7 @@ class FlareDfdDecoder:
                 self.partial_records.append(record.ordinal if self.scoped else record.pixel_index)
             counts.append(record.counts(self.layout))
         if not counts:
-            return np.empty((0, 91, self.channels), dtype=np.uint32 if self.scoped else np.uint16)
+            return np.empty((0, 91, self.channels), dtype=self.layout.dtype if self.scoped else np.uint16)
         return np.stack(counts)
 
     def _validate_window(self, record):
