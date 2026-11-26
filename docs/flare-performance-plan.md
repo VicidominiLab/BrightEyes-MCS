@@ -11,24 +11,29 @@ timing-validation and GUI changes. No push is part of this work.
 
 ## Scope and current status
 
-This is an execution plan. Hardware measurements and performance changes remain
-pending. The user will leave brighteyes-flare ready for acquisition during testing.
+Execution is in progress. See [measurements and live status](flare-performance-status.md)
+for measured results, implemented changes and outstanding acceptance checks.
+The user will leave brighteyes-flare ready for acquisition during testing.
 Use the configured device address and discover its deployed capabilities rather
 than assuming that the local firmware source matches the running board.
 
 - [x] P00 Commit the current project state before performance changes.
 - [x] P01 Save the investigation, SharedBox evaluation and acquisition matrix.
-- [ ] P02 Capture the environment and exact standard DFD profile.
-- [ ] P03 Add stage measurements and a reproducible acquisition/replay harness.
+- [x] P02 Capture the environment and clarify standard DFD timing with the user.
+- [x] P03 Add stage measurements and a reproducible acquisition/replay harness.
 - [ ] P04 Measure the unchanged data path and isolate its expensive stages.
-- [ ] P05 Compare current preview IPC, SharedBox and standard shared memory.
+- [x] P05 Compare current preview IPC, SharedBox and standard shared memory.
 - [ ] P06 Apply preview scheduling and computation changes supported by results.
-- [ ] P07 Replace preview array transfer if the comparison supports it.
+- [x] P07 Add and validate opt-in SharedBox preview array transfer.
 - [ ] P08 Separate capture and preview processes if processing remains limiting.
 - [ ] P09 Repeat the hardware matrix, interaction tests and correctness checks.
 - [ ] P10 Record results, limits and the selected architecture.
 
-Next task: P02, followed by measurement instrumentation. Do not mark hardware
+Next tasks: P08 processing isolation for faster DFD rates, followed by the remaining
+P04/P09 fault and interaction checks. Full-frame recording and RAW/HDF5
+verification passed. Preview improvements and hardware results are recorded in
+the status document; unchecked tasks are still open.
+Do not mark hardware
 acceptance complete using synthetic replay alone. Preserve baseline failures in
 the results: the previous focused run passed 352 tests with
 `test_native_flare_service_imports_with_ni_packages_forbidden` excluded after its
@@ -78,10 +83,9 @@ enabled. DFD emits a histogram record per configured scope, not one record per
 ordinary time bin. Calculate rates from accepted timing and record metadata.
 Keep the current dwell validation in place during this investigation.
 
-For "standard DFD", save the user's actual DFD profile and reproduce it. Until
-that profile is captured, use 1 us times 10 bins as an explicitly provisional
-comparison, not as a claim about the user's standard setup. Plan both the saved
-profile and the requested timing sweep unless the user narrows this scope.
+The user clarified "standard DFD" as 91 phase bins and approximately 2 us per
+pixel. Test this as 2 us times one ordinary bin, preserving 91 phase bins, and
+record any deployed firmware rejection. Keep the requested timing sweep too.
 
 ## Required acquisition matrix
 
