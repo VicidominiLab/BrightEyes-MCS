@@ -62,6 +62,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+flare-performance = ["sharedbox>=0.11.1; python_version >= '3.11'"]
 ao = ["pyserial"]
 flim = ["brighteyes-flim>=0.9.4"]
 pispad = ["brighteyes-pispad-libs>=0.3.4"]

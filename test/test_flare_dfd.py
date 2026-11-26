@@ -160,6 +160,23 @@ def test_preview_sums_exclude_reference_and_do_not_overflow(channels):
     assert preview.hist_records == 1
 
 
+def test_deferred_lifetime_preserves_counts_and_final_snapshot():
+    c = accepted(request())
+    data = np.stack([record(c, i)[1] for i in range(6)])
+    eager = DfdPreview(c, np.zeros((2, 3), dtype=np.uint64))
+    deferred = DfdPreview(c, np.zeros((2, 3), dtype=np.uint64), defer_lifetime=True)
+    for index in (0, 3):
+        eager.update(data[index:index+3], index, None)
+        deferred.update(data[index:index+3], index, None)
+    assert np.any(deferred._dirty_lifetime)
+    expected, actual = eager.snapshot(), deferred.snapshot()
+    np.testing.assert_array_equal(eager.image, deferred.image)
+    np.testing.assert_array_equal(expected["dfd_hist_sum"], actual["dfd_hist_sum"])
+    np.testing.assert_array_equal(expected["rgb_image"], actual["rgb_image"])
+    np.testing.assert_allclose(expected["hcl_image"], actual["hcl_image"], equal_nan=True)
+    assert not np.any(deferred._dirty_lifetime)
+
+
 @pytest.mark.parametrize("version", [1, 2, 3])
 def test_exponential_preview_recovers_decay_and_can_switch_methods(version):
     if version == 3:

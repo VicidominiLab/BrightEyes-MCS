@@ -34,7 +34,10 @@ def publish_latest(mailbox, value):
         mailbox.put_nowait(value)
     except queue.Full:
         try:
-            mailbox.get_nowait()
+            if hasattr(mailbox, "discard_oldest"):
+                mailbox.discard_oldest()
+            else:
+                mailbox.get_nowait()
         except queue.Empty:
             pass
         mailbox.put_nowait(value)
@@ -69,6 +72,40 @@ class SnapshotPublisher:
         self.thread.join(timeout=timeout)
         if self.thread.is_alive():
             logging.getLogger(__name__).warning("Flare preview publisher did not close within its timeout")
+
+
+class SnapshotReader:
+    """Deserialize remote snapshots outside Qt and retain one local frame."""
+
+    def __init__(self, remote, future):
+        self.remote = remote
+        self.future = future
+        self.mailbox = queue.Queue(maxsize=1)
+        self.finished = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="Flare snapshot reader", daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        import time
+        try:
+            while True:
+                # Read once after completion too: the publisher flushes before
+                # returning, so this preserves its final snapshot.
+                complete = self.future.done()
+                started = time.monotonic()
+                try:
+                    value = self.remote.get_nowait()
+                except queue.Empty:
+                    pass
+                else:
+                    publish_latest(self.mailbox, (value, time.monotonic() - started))
+                if complete:
+                    break
+                time.sleep(0.05)
+        except (EOFError, BrokenPipeError, OSError):
+            logging.getLogger(__name__).exception("Flare snapshot connection closed")
+        finally:
+            self.finished.set()
 
 
 @dataclass
@@ -164,3 +201,5 @@ class FlareTask:
             # Flush the final preview before reporting task completion. A GUI
             # failure cannot hold up DMA reception or invalidate captured data.
             publisher.close(timeout=self.settings.http_timeout_seconds)
+            if hasattr(args["snapshots"], "close"):
+                args["snapshots"].close()

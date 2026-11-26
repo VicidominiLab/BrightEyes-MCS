@@ -54,6 +54,33 @@ def test_blocked_gui_publisher_does_not_block_acquisition_and_keeps_latest_frame
     assert not publisher.thread.is_alive()
 
 
+def test_slow_remote_snapshot_read_stays_off_consumer_and_retains_final_frame():
+    from concurrent.futures import Future
+    from brighteyes_mcs.acquisition.flare_worker import SnapshotReader
+
+    entered, release = threading.Event(), threading.Event()
+    future = Future()
+
+    class SlowMailbox:
+        def get_nowait(self):
+            entered.set()
+            assert release.wait(3)
+            return "final"
+
+    reader = SnapshotReader(SlowMailbox(), future)
+    try:
+        assert entered.wait(2)
+        with pytest.raises(queue.Empty):
+            reader.mailbox.get_nowait()
+        future.set_result(None)
+    finally:
+        release.set()
+        reader.thread.join(3)
+    assert reader.finished.is_set()
+    assert not reader.thread.is_alive()
+    assert reader.mailbox.get_nowait()[0] == "final"
+
+
 def test_preview_delivery_error_does_not_stop_publishing(caplog):
     received = []
 

@@ -4,6 +4,7 @@ from datetime import datetime
 import json
 import logging
 import multiprocessing
+import os
 import queue
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -953,6 +954,9 @@ class FlareController(QObject):
                 trace_reset_generation=self._trace_reset_generation,
             )
             snapshots = self._ipc_manager.Queue(maxsize=1)
+            if values["dfd_enable"] and os.environ.get("MCS_FLARE_SHARED_BOX") == "1":
+                from ...acquisition.flare_shared_preview import SharedDfdSnapshots
+                snapshots = SharedDfdSnapshots(self._ipc_manager, (values["ny"], values["nx"]))
             plugin_manager = getattr(self.window, "plugin_manager", None)
             if plugin_manager is not None and not continuing:
                 self._busy(True)

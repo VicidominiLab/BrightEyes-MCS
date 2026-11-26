@@ -209,7 +209,7 @@ def preview_hcl(rgb, peak_idx, laser_hz, method="circular"):
 
 class DfdPreview:
     def __init__(self, configuration, image, *, initial_hcl=None, initial_rgb=None, selection=None,
-                 lifetime_estimator="circular", initial_trace=None):
+                 lifetime_estimator="circular", initial_trace=None, defer_lifetime=False):
         self.configuration = configuration
         self.image = image
         shape = (*image.shape, 3)
@@ -231,10 +231,13 @@ class DfdPreview:
         self.hist_records = int(trace.get("dfd_hist_records", 0)) if retained_trace else 0
         self.hist_seconds = float(trace.get("dfd_hist_seconds", 0.0)) if retained_trace else 0.0
         self.trace_reset_generation = int(trace.get("dfd_trace_reset_generation", 0))
+        self.defer_lifetime = defer_lifetime
+        self._dirty_lifetime = np.zeros(image.shape, dtype=bool)
 
     def update(self, counts, index, selection, *, windows=None, lifetime_estimator="circular"):
         channels = self.configuration["channels"]
         if selection != self.selection:
+            self._dirty_lifetime.fill(False)
             self.image.fill(0)
             self.hcl.fill(0)
             self.rgb.fill(0)
@@ -252,10 +255,9 @@ class DfdPreview:
         self.scan_hist_sum += self.hist_live
         if lifetime_estimator != self.lifetime_estimator:
             self.lifetime_estimator = lifetime_estimator
-            self.hcl[:] = preview_hcl(
-                self.rgb, int(self.hist_sum.argmax()), self.configuration["laser_hz"],
-                self.lifetime_estimator,
-            )
+            self._dirty_lifetime[:] = True
+            if not self.defer_lifetime:
+                self._refresh_lifetime()
         self.live_records = len(counts)
         self.hist_records += len(counts)
         if windows is not None:
@@ -277,21 +279,28 @@ class DfdPreview:
                 _update_preview_image(self.rgb[:, :, channel], rgb[:, channel], index, visits)
             pixels = np.unique((index + np.arange(len(counts))) // visits % self.image.size)
             y, x = np.divmod(pixels, self.image.shape[1])
-            self.hcl[y, x] = preview_hcl(
-                self.rgb[y, x], int(self.hist_sum.argmax()), self.configuration["laser_hz"],
-                self.lifetime_estimator,
-            )
+            self._dirty_lifetime[y, x] = True
+            if not self.defer_lifetime:
+                self._refresh_lifetime()
             return sums
         first = max(0, len(counts) - self.image.size)
         pixel = (index + np.arange(first, len(counts))) % self.image.size
         y, x = np.divmod(pixel, self.image.shape[1])
         self.image[y, x] = sums[first:]
         self.rgb[y, x] = rgb[first:]
-        self.hcl[y, x] = preview_hcl(
-            rgb[first:], int(self.hist_sum.argmax()), self.configuration["laser_hz"],
-            self.lifetime_estimator,
-        )
+        self._dirty_lifetime[y, x] = True
+        if not self.defer_lifetime:
+            self._refresh_lifetime()
         return sums
+
+    def _refresh_lifetime(self):
+        dirty = self._dirty_lifetime
+        if np.any(dirty):
+            self.hcl[dirty] = preview_hcl(
+                self.rgb[dirty], int(self.hist_sum.argmax()), self.configuration["laser_hz"],
+                self.lifetime_estimator,
+            )
+            dirty.fill(False)
 
     def lifetime_diagnostics(self):
         """Summarize one finite scan without logging or copying pixel arrays."""
@@ -312,6 +321,7 @@ class DfdPreview:
         )
 
     def snapshot(self):
+        self._refresh_lifetime()
         return dict(
             dfd_hist_live=self.hist_live.copy(), dfd_hist_sum=self.hist_sum.copy(),
             hcl_image=self.hcl.copy(), rgb_image=self.rgb.copy(),

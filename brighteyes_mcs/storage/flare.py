@@ -74,7 +74,9 @@ class FlareRecording:
                 )
                 if self.scoped:
                     shape = (c["total_records"], c["histogram_bins"], c["stream_channels"])
-                    chunks = (1, c["histogram_bins"], c["stream_channels"])
+                    window_bytes = c["histogram_bins"] * c["stream_channels"] * self.count_bits // 8
+                    chunk_windows = min(c["total_records"], max(1, 262144 // window_bytes))
+                    chunks = (chunk_windows, c["histogram_bins"], c["stream_channels"])
                 elif not self.dfd and self.circular != (1, 1):
                     points, circles = self.circular
                     shape = (*shape[:4], circles, points, ordinary_bins(c), c["channels"])

@@ -13,6 +13,7 @@ from .detectors.flare.config import check_transport, total_bins, validate_config
 from .detectors.flare.decoder import FlareDecoder
 from .detectors.flare import v19
 from .flare_trace import FlareTrace, records_per_trace_bin
+from .flare_metrics import FlareMetrics
 from .detectors.flare.dfd import (
     is_dfd, validate_accepted, FlareDfdDecoder, DfdPreview, reference_configuration, REFERENCE_METADATA,
 )
@@ -106,6 +107,7 @@ class FlareAcquisition:
         self.cancel.set()
 
     def run(self):
+        metrics = FlareMetrics()
         client = self.client_factory(self.settings)
         log_throughput = None
         recording = None
@@ -334,6 +336,7 @@ class FlareAcquisition:
             displayed_channels = self._initial_preview.get("display_channels", self.display_channels)
             dfd_preview = DfdPreview(
                 accepted, image, initial_hcl=self._initial_preview.get("hcl_image"),
+                defer_lifetime=True,
                 initial_rgb=self._initial_preview.get("rgb_image"), selection=displayed_channels,
                 lifetime_estimator=self._initial_preview.get("lifetime_estimator", "circular"),
                 initial_trace=self._initial_preview,
@@ -404,14 +407,31 @@ class FlareAcquisition:
                     if not thread.is_alive() and chunks.empty():
                         break
                     chunk = b""
+                # Under load amortize decode and HDF5/window writes over data
+                # already received. Never wait to fill a batch at low rates.
+                parts = [chunk]
+                batch_bytes = len(chunk)
+                while batch_bytes < 4 * 1024 * 1024:
+                    try:
+                        pending_chunk = chunks.get_nowait()
+                    except queue.Empty:
+                        break
+                    parts.append(pending_chunk)
+                    batch_bytes += len(pending_chunk)
+                if len(parts) > 1:
+                    chunk = b"".join(parts)
                 index = decoder.index
                 processing_started = time.monotonic()
-                counts = decoder.feed(chunk)
+                with metrics.measure("decode"):
+                    counts = decoder.feed(chunk)
+                saving_started = time.monotonic()
                 if recording:
                     if modern and self.dfd:
                         recording.append(index, counts, windows=decoder.windows)
                     else:
                         recording.append(index, counts)
+                metrics.observe("hdf5", time.monotonic() - saving_started)
+                preview_started = time.monotonic()
                 if len(counts):
                     now = time.monotonic()
                     if self.display_state is not None and now - last_display_update >= 0.1:
@@ -463,11 +483,14 @@ class FlareAcquisition:
                         records_per_bin=(records_per_trace_bin(trace_bin_seconds, dwell / clock_hz)
                                          if self.dfd else None),
                     )
+                metrics.observe("preview_processing", time.monotonic() - preview_started)
                 now = time.monotonic()
                 processing_seconds += now - processing_started
                 max_backlog = max(max_backlog, self.received_bytes - decoder.index * size)
                 if now - last_stats >= 1.0:
                     log_throughput()
+                    if metrics.enabled:
+                        log.info("Flare stage metrics: %s", metrics.snapshot())
                     last_stats = now
                 try:
                     sample, poll_error = poll_results.get_nowait()
@@ -489,6 +512,7 @@ class FlareAcquisition:
                     copying_started = time.monotonic()
                     self.on_snapshot(
                         {
+                            "snapshot_monotonic": time.monotonic(),
                             "image": image.copy(),
                             "fingerprint": fingerprint.copy(),
                             "fingerprint_saturation": fingerprint_saturation.copy(),
@@ -507,6 +531,7 @@ class FlareAcquisition:
                             **(dfd_preview.snapshot() if self.dfd else {}),
                         }
                     )
+                    metrics.observe("snapshot_copy_publish", time.monotonic() - copying_started)
                     processing_seconds += time.monotonic() - copying_started
                     last_snapshot = now
             if not self._eof.is_set() or self.received_bytes != expected_bytes:
@@ -546,6 +571,7 @@ class FlareAcquisition:
                 )
             self.on_snapshot(
                 {
+                    "snapshot_monotonic": time.monotonic(),
                     "image": image.copy(),
                     "fingerprint": fingerprint.copy(),
                     "fingerprint_saturation": fingerprint_saturation.copy(),
@@ -601,6 +627,8 @@ class FlareAcquisition:
                     metadata["recovery_error"] = str(recovery_error)
             log.warning("Flare acquisition failed: %s", error)
         finally:
+            if metrics.enabled:
+                metadata["performance"] = metrics.snapshot()
             configuration_guard.close()
             stop_poll.set()
             self._stop_receiver.set()
