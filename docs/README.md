@@ -26,6 +26,7 @@ PRISM-Light, SPAD23R, and pSPAD are trademarks or product names of their respect
 - [Current architecture and repository map](current-architecture.md)
 - [Refactoring boundaries and compatibility](refactoring-architecture.md)
 - [Flare FPGA integration plan and checklist](flare-integration-plan.md)
+- [Flare performance investigation and SharedBox evaluation](flare-performance-plan.md)
 - [Plug-in API](../brighteyes_mcs/plugins/README.md)
 - [Build and release procedure (publishing disabled)](pypi-release.md)
 - [Wiki landing-page draft](wiki-home.md)
