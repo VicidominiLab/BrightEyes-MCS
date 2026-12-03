@@ -10,11 +10,12 @@ class PreviewArrays:
         self.arrays = {}
 
     def allocate_preview(
-        self, *, dim_x, dim_y, dim_z, detector_dim, autocorrelation_maxx, trace_bins, dfd_bins
+        self, *, dim_x, dim_y, dim_z, detector_dim, autocorrelation_maxx, trace_bins, dfd_bins,
+        trace_dtype=np.int64,
     ):
         self.arrays = {
             "shared_autocorrelation": np.zeros([2, autocorrelation_maxx], dtype=float),
-            "shared_trace": np.zeros([2, trace_bins], dtype=np.int64),
+            "shared_trace": np.zeros([2, trace_bins], dtype=trace_dtype),
             "shared_trace_dfd": np.zeros([3, dfd_bins], dtype=np.int64),
             "shared_image_xy_rgb": np.zeros([dim_y, dim_x, 3], dtype=np.int64),
             "shared_image_xy_hcl": np.zeros([dim_y, dim_x, 3], dtype=np.float64),

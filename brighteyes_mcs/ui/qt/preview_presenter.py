@@ -666,6 +666,19 @@ class PreviewPresenter:
         )
         if status.get("frame") is None:
             return
+        if self.ui.checkBox_trace_on.isChecked():
+            trace, position = self.services.manager.getTrace()
+            widget = self.view.trace_widget
+            curve = getattr(widget, "_pi_trace_curve", None)
+            if curve is None or curve not in widget.listDataItems():
+                widget.setLabel("bottom", "Time", "s")
+                widget.setLabel("left", "Freq.", "Hz")
+                curve = widget.plot(clear=True)
+                widget._pi_trace_curve = curve
+            x, y = trace[:, :position]
+            old_x, old_y = curve.getOriginalDataset()
+            if not (np.array_equal(x, old_x) and np.array_equal(y, old_y)):
+                curve.setData(x, y, symbol="o" if position == 1 else None)
         self.ui.label_tot_num_dat_point_val.setText(
             "PI SPAD23R uimg: {0} dwells processed; {1} queued on recorder; {2} queued locally".format(
                 status["total_dwells"], status.get("available", 0), status.get("local_pending", 0)

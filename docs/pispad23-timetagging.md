@@ -152,6 +152,13 @@ Stop cancels the wait; stalls after a frame begins retain a timeout. The GUI
 waits for receiver readiness before enabling the trigger and never starts the
 FPGA automatically in this mode. Timestamp software triggering is unavailable.
 
+The Trace plot shows counts per second from completed PI dwells for the
+selected channel or masked sum. It groups whole dwells into the requested
+trace bin width. It shows a partial bin before the first full bin is ready,
+then displays completed bins. The
+time axis uses the configured scan dwell, or the PI internal intensity dwell
+when one is set. This trace is a preview and does not change the recorded counts.
+
 ## Files
 
 The regular MCS HDF5 `data` array has axes

@@ -4,6 +4,7 @@ import multiprocessing as mp
 import threading
 
 import h5py
+import numpy as np
 import pytest
 
 from test.test_pispad23_timetagging import app as app, ui as ui, wait_for
@@ -44,14 +45,21 @@ def test_external_pi_receiver_runs_without_an_ni_session(app, ui, tmp_path, mode
     simulation = simulator.SimulationConfig(width=3, height=2, frames=2, fragment_bytes=7)
     with simulator.SimulatedDevice(simulation, acquisition_gate=gate) as device:
         configure(ui, device.addr)
+        if mode == "intensity":
+            ui.doubleSpinBox_pispad23_intensity_dwell.setValue(2000)
         manager = McsManager()
         manager.set_detector_model(model)
         manager.setRegistersDict(dict(manager.default_configuration, max_pixel=3, max_line=2,
-                                      max_frame=2, max_repetition=2))
+                                      max_frame=2, max_repetition=2, time_bin_dwell_cycles=40000,
+                                      max_time_bins_per_pixel=1))
+        manager.pi_trace_timing = (0.0001, 1.0)
+        manager.configure_processing(trace=True)
         manager.set_do_not_save(True)
         recorder = PISPAD23Timetagging(ui)
         failures = []
+        traces = []
         recorder.failed.connect(failures.append)
+        recorder.microimage_updated.connect(lambda: traces.append(manager.getTrace()))
         recorder.ready.connect(gate.set)
         try:
             manager.run()
@@ -64,6 +72,12 @@ def test_external_pi_receiver_runs_without_an_ni_session(app, ui, tmp_path, mode
             assert not failures
             assert worker.statistics()["total_dwells"] == 12
             assert manager.fpga_handle is None
+            traces.append(manager.getTrace())
+            trace, position = max(traces, key=lambda item: item[1])
+            assert position == 12
+            dwell_seconds = 0.002 if mode == "intensity" else 0.001
+            np.testing.assert_allclose(trace[0, :position], np.arange(12) * dwell_seconds)
+            assert trace[1, :position].max() > 0
             assert "Recorder ready for externally supplied scan timing" in ui.plainTextEdit_pispad23ttm_log.toPlainText()
         finally:
             recorder.close()

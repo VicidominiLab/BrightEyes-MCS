@@ -135,3 +135,46 @@ def test_microimage_recent_fingerprint_is_rolling_10000_dwells():
         preview.consume(microimage(frame=frame, counts=counts))
     np.testing.assert_array_equal(preview.fingerprints[2], np.full((5, 5), sum(range(5, 10005))))
     np.testing.assert_array_equal(preview.fingerprints[0], np.full((5, 5), 10004))
+
+
+def test_pi_trace_uses_selected_counts_across_batches_and_keeps_real_zero():
+    from brighteyes_mcs.acquisition.detectors.pispad23.trace import PiTrace
+
+    trace = PiTrace((0.002, 1), 0.001)
+    target = np.empty((2, 4))
+    mask = np.zeros(25, dtype=np.uint8)
+    mask[0] = 1
+    settings = dict(trace=True, trace_reset=0, channel_text="Sum", fingerprint_mask=mask)
+    assert trace.update_selection(settings)
+    counts = np.zeros((3, 25), dtype=np.uint32)
+    counts[:, 0] = (2, 6, 0)
+    counts[:, 1] = 99
+    trace.append([counts[0]])
+    assert trace.write(target) == 1
+    np.testing.assert_allclose(target[:, 0], [0, 2000])
+    trace.append(list(counts[1:]))
+    assert trace.write(target) == 1
+    np.testing.assert_allclose(target[:, 0], [0, 4000])
+    trace.append([counts[2]])
+    assert trace.write(target) == 2
+    np.testing.assert_allclose(target[:, :2], [[0, 0.002], [4000, 0]])
+    trace.update_selection(dict(settings, trace_reset=1))
+    assert trace.write(target) == 0
+
+
+def test_pi_trace_keeps_completed_point_while_short_history_bin_fills():
+    from brighteyes_mcs.acquisition.detectors.pispad23.trace import PiTrace
+
+    trace = PiTrace((0.002, 0.002), 0.001)
+    trace.update_selection(dict(trace=True, trace_reset=0, channel_text="0", fingerprint_mask=np.ones(25)))
+    target = np.empty((2, 4))
+    high = np.full(25, 10)
+    zero = np.zeros(25)
+    trace.append([high, high])
+    assert trace.write(target) == 1
+    trace.append([zero])
+    assert trace.write(target) == 1
+    np.testing.assert_allclose(target[:, 0], [0, 10000])
+    trace.append([zero])
+    assert trace.write(target) == 1
+    np.testing.assert_allclose(target[:, 0], [0.002, 0])

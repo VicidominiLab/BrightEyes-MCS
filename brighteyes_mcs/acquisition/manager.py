@@ -167,6 +167,7 @@ class McsManager():
 
         self.trace_bins = 30000
         self.trace_sample_per_bins = 10000
+        self.pi_trace_timing = None
 
         self.preview_buffer_capacity_samples = 15000
         self.fifo_prebuffer_length = 0
@@ -583,14 +584,22 @@ class McsManager():
             self.fpga_handle.configuration["fifo_session"].begin_epoch(nifpga_fifos)
 
         if not self.raw_stream_mode:
+            pi_trace = getattr(self, "pi_trace_timing", None) if detector_uses_pispad23(self.detector_model) else None
+            trace_options = {}
+            if pi_trace is not None:
+                bin_seconds, history_seconds = pi_trace
+                trace_options["trace_dtype"] = np.float64
+                trace_options["trace_bins"] = min(100000, max(1, int(np.ceil(history_seconds / bin_seconds)) + 1))
+            else:
+                trace_options["trace_bins"] = self.trace_bins
             preview_arrays = self.preview_arrays.allocate_preview(
                 dim_x=self.dim_x,
                 dim_y=self.dim_y,
                 dim_z=self.dim_z,
                 detector_dim=self.spad_detector_dim,
                 autocorrelation_maxx=self.autocorrelation_maxx,
-                trace_bins=self.trace_bins,
                 dfd_bins=self.DFD_nbins,
+                **trace_options,
             )
         else:
             preview_arrays = self.preview_arrays.disabled_preview()
@@ -654,6 +663,8 @@ class McsManager():
             "trace_sample_per_bins": self.trace_sample_per_bins,
             "storage_service": self.h5_service,
         }
+        if detector_uses_pispad23(self.detector_model):
+            self.shared_objects["pi_trace_timing"] = getattr(self, "pi_trace_timing", None)
 
     def _configure_scientific_startup(self):
         if not self.raw_stream_mode:
@@ -1196,6 +1207,9 @@ class McsManager():
 
         self.preview_repository.refresh()
         a = self.shared_trace * 1.0
+        if detector_uses_pispad23(getattr(self, "detector_model", None)):
+            # PI publishes seconds and counts per second using its own dwell.
+            return a, self.preview_repository.trace_position
         a[1, :] = a[1, :] / (
             self.trace_sample_per_bins * self.time_resolution * 1e-6
         )

@@ -764,6 +764,11 @@ class AcquisitionPresenter:
         else:
             self.run.raw_stream_output_files = {}
         self.services.manager.set_autocorrelation_maxx(self.ui.spinBox_FCSbins.value())
+        if detector_uses_pispad23(self.actions._current_detector_model()):
+            self.services.manager.pi_trace_timing = (
+                self.ui.doubleSpinBox_binsize.value() * 1e-3,
+                self.ui.doubleSpinBox_maxlength.value(),
+            )
         trace_bins = int(
             self.ui.doubleSpinBox_binsize.value() * 1000.0 / self.ui.spinBox_timeresolution.value()
         )

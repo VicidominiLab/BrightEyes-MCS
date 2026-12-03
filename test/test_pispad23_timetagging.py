@@ -526,6 +526,7 @@ def test_preview_preserves_configured_repetitions_when_requested(ui, continuous,
 
 def test_microimage_preview_displays_worker_buffers_and_fingerprint(ui):
     import numpy as np
+    import pyqtgraph as pg
     from brighteyes_mcs.acquisition.preview_arrays import PreviewArrays
     from brighteyes_mcs.acquisition.preview import PreviewRepository
     from brighteyes_mcs.acquisition.detectors.pispad23.microimage import MicroimagePreview
@@ -540,18 +541,21 @@ def test_microimage_preview_displays_worker_buffers_and_fingerprint(ui):
     counts[0], counts[24] = 5, 2
     preview.consume(MicroimageSnapshot(counts, 3, 2, 1, 7, 3))
     preview.publish()
+    trace = np.array([[0, 0.1], [70, 0]])
     manager = SimpleNamespace(preview_repository=repository,
         get_detector_status=lambda: dict(frame=3, frame_dwells=1, recent_dwells=1,
                                        last_frame_dwells=0, total_dwells=1),
-        getFingerprintSaturation=lambda: repository.get_fingerprint(4))
+        getFingerprintSaturation=lambda: repository.get_fingerprint(4),
+        getTrace=lambda: (trace.copy(), 1))
     window = SimpleNamespace(ui=ui, _current_detector_model=lambda: DETECTOR_PISPAD23_TS_UIMG,
-        mcs_manager=manager, im_widget=MagicMock(), autoscale_image=True,
+        mcs_manager=manager, im_widget=MagicMock(), trace_widget=pg.PlotWidget(), autoscale_image=True,
         fingerprint_mask=np.ones((5, 5), dtype=np.uint8), fingerprint_visualization=0,
         draw_fingerprint=MagicMock(), microimage_analysis=MagicMock(),
         currentImage_size=[30, 10, 1], currentImage_pos=[20, 10, 0], currentImage_pixels=[3, 2, 1])
     window.getCurrentPreviewImage = lambda: MainWindow.getCurrentPreviewImage(window, repository.get_preview_image())
     window.isLifetimeColorChannel = lambda ch: False
     ui.checkBox_showPreview.setChecked(True)
+    ui.checkBox_trace_on.setChecked(True)
     ui.comboBox_plot_channel.setCurrentText("Sum")
     ui.comboBox_view_projection.setCurrentText("xy")
     MainWindow._plot_pispad23_microimage(window)
@@ -559,11 +563,27 @@ def test_microimage_preview_displays_worker_buffers_and_fingerprint(ui):
     assert args[0].shape == (3, 2) and args[0][2, 1] == 7
     assert kwargs["scale"] == (10, 5)
     assert window.draw_fingerprint.call_args.args[0][4, 4] > 0
+    [curve] = window.trace_widget.listDataItems()
+    trace_x, trace_y = curve.getData()
+    np.testing.assert_array_equal(trace_x, [0])
+    np.testing.assert_array_equal(trace_y, [70])
+    assert curve.opts["symbol"] == "o"
+    curve.setData = MagicMock(wraps=curve.setData)
     preview.publish("24")
     ui.comboBox_plot_channel.setCurrentText("24")
+    trace[1, 0] = 20
     MainWindow._plot_pispad23_microimage(window)
+    assert window.trace_widget.listDataItems() == [curve]
+    np.testing.assert_array_equal(curve.getData()[1], [20])
     assert window.im_widget.setImage.call_args.args[0][2, 1] == 2
     assert "1 dwells processed" in ui.label_tot_num_dat_point_val.text()
+    MainWindow._plot_pispad23_microimage(window)
+    curve.setData.assert_called_once()
+    window.trace_widget.clear()
+    MainWindow._plot_pispad23_microimage(window)
+    [new_curve] = window.trace_widget.listDataItems()
+    assert new_curve is not curve
+    np.testing.assert_array_equal(new_curve.getData()[1], [20])
 
 
 @pytest.mark.parametrize("circular", [False, True])

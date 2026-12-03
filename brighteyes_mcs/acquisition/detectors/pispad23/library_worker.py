@@ -84,7 +84,8 @@ class LibraryMicroimageWorker(mp.Process):
                       last_frame_dwells=preview.last_frame_dwells,
                       recent_dwells=len(preview.recent), total_dwells=preview.total_dwells)
         if self.shared_objects.get("preview_channel") is not None:
-            self.shared_objects["preview_channel"].publish(self.shared_objects)
+            position = self._trace.write(self.shared_objects["shared_trace"]) if self._trace is not None else 0
+            self.shared_objects["preview_channel"].publish(self.shared_objects, trace_position=position)
         self._publish_status(status)
 
     @logged_worker
@@ -93,6 +94,7 @@ class LibraryMicroimageWorker(mp.Process):
         # writers must not be interrupted by a console signal in this process.
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         session = writer = preview = h5_client = None
+        self._trace = None
         error = ""
         status = dict(state="starting", finished=False, armed=False, error="")
         natural = False
@@ -130,6 +132,15 @@ class LibraryMicroimageWorker(mp.Process):
                     self.shared_objects.update(channel.allocate())
                 preview = MicroimagePreview(self.width, self.height, snake=self.snake,
                                             shared_objects=self.shared_objects)
+                timing = self.shared_objects.get("pi_trace_timing")
+                if channel is not None and timing is not None:
+                    from .trace import PiTrace
+                    dwell = self.configuration["time_resolution"] * 1e-6
+                    for name in ("timebins_per_pixel", "circ_points", "circ_repetition"):
+                        dwell *= self.configuration[name]
+                    if self.mode == "intensity" and options.get("intensity_dwell_us", 0) > 0:
+                        dwell = options["intensity_dwell_us"] * 1e-6
+                    self._trace = PiTrace(timing, dwell)
             session = AcquisitionSession(AcquisitionConfig(**options)).start()
             heartbeat = -1
             if self.configuration.get("software_trigger_enabled", False):
@@ -147,6 +158,9 @@ class LibraryMicroimageWorker(mp.Process):
                 # no producer can append another native tail after an empty read.
                 native = session.statistics()
                 batch = session.read_microimages(self.batch_size, timeout=0.01)
+                trace_counts = [] if self._trace is not None and self._trace.update_selection(
+                    self.processing_state.requested.snapshot()
+                ) else None
                 if preview is not None or writer is not None:
                     for record in batch:
                         snapshot = MicroimageSnapshot(record["counts"], int(record["frame"]),
@@ -155,10 +169,14 @@ class LibraryMicroimageWorker(mp.Process):
                         if writer is not None:
                             writer.consume(snapshot)
                         accepted = preview.consume(snapshot) if preview is not None else False
+                        if accepted and trace_counts is not None:
+                            trace_counts.append(snapshot.counts)
                         if accepted and preview.frame_dwells == self.width * self.height:
                             processed_frames += 1
                             if self.scientific_state is not None:
                                 self.scientific_state.progress.publish(software_trigger_frames_stream_out_main=processed_frames)
+                if trace_counts:
+                    self._trace.append(trace_counts)
                 sequence += len(batch)
                 if native.get("runs_started", 0):
                     self.state.progress.publish({}, connected=True)
