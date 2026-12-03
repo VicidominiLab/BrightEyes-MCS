@@ -283,6 +283,39 @@ class Service:
         return dict(dma=dict(state=4 if self.done.is_set() else 2, error=0, pl_error=0), stream=stream)
 
 
+def test_external_intensity_arms_with_motion_and_sync_outputs_disabled():
+    from brighteyes_mcs.acquisition.detectors.flare.sync import SyncSettings
+
+    c = request(False, 25, points=1, circles=1, circular_active=False, timebin_per_pixel=1)
+    service = Service(c)
+    service.firmware["sync_io_supported"] = True
+    service.catalog = dict.fromkeys((*SyncSettings.__dataclass_fields__, "sync_capabilities"))
+    service.read_register = lambda name: {"value": 0x53594E31}
+    settings = FlareSettings(host="127.0.0.1", bind_host="127.0.0.1", receiver_host="127.0.0.1", receiver_port=0)
+    snapshots = []
+    run = FlareAcquisition(settings, c, on_snapshot=snapshots.append,
+                           client_factory=lambda _: service, external_timing=True)
+    result = run.run()
+    assert result["complete"], result.get("error")
+    assert result["dwell_is_nominal"]
+    assert service.calls[:3] == ["configure", "intensity", "start"]
+    assert service.effective["scan_enable"] == 0
+    assert service.effective["sync_external_enable"] == 1
+    assert service.effective["sync_output_enable"] == 0
+    assert service.effective["laser_enable_mask"] == 0
+    assert snapshots[0]["waiting_for_external_timing"]
+
+
+def test_external_intensity_rejects_older_firmware_before_configuration():
+    c = request(False, 25, points=1, circles=1, circular_active=False, timebin_per_pixel=1)
+    service = Service(c)
+    run = FlareAcquisition(FlareSettings(), c, client_factory=lambda _: service, external_timing=True)
+    result = run.run()
+    assert not result["complete"]
+    assert "SYN1" in result["error"]
+    assert service.calls == []
+
+
 @pytest.mark.parametrize("dfd", [False, True])
 @pytest.mark.parametrize("channels", [25, 49])
 def test_single_stream_capture_circular_preview_and_lossless_conversion(tmp_path, dfd, channels):

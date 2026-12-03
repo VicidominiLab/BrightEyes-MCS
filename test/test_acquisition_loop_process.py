@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from brighteyes_mcs.acquisition.workers.acquisition_loop import (
+from brighteyes_mcs.acquisition.workers.scientific_coordinates import (
     aggregate_samples_by_pixel,
     build_pointer_frame_lookup,
 )

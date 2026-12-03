@@ -69,7 +69,7 @@ def test_auto_uses_discovered_clock_and_record_size():
 
 
 @pytest.mark.parametrize("channels", [25, 49])
-@pytest.mark.parametrize("microseconds,expected", [(2, 8), (5, 4), (100, 1)])
+@pytest.mark.parametrize("microseconds,expected", [(2, 10), (5, 4), (100, 1)])
 def test_dfd3_auto_batches_more_records_without_exceeding_latency(channels, microseconds, expected):
     from test.test_flare_v19 import FIRMWARE
 
@@ -105,3 +105,21 @@ def test_auto_caps_to_finite_acquisition_and_retains_manual_profiles():
     for packet in (-1, True, 4097):
         with pytest.raises(ValueError, match="packet_bins"):
             FlareSettings(packet_bins=packet).validate()
+
+
+@pytest.mark.parametrize("channels", [25, 49])
+@pytest.mark.parametrize("bits", [8, 16, 32])
+@pytest.mark.parametrize("dfd,us,expected", [(False, 0.5, 4000), (True, 1, 21)])
+def test_fast_megapixel_scans_batch_dma_with_ring_headroom(channels, bits, dfd, us, expected):
+    from test.test_flare_widths import FIRMWARE
+    settings = FlareSettings(intensity_count_bits=bits, dfd_count_bits=bits)
+    config = configuration_from_gui(
+        gui_values(nx=1000, ny=1000, dfd_enable=dfd, time_resolution=us,
+                   timebin_per_pixel=91 if dfd else 1, spad_channels=str(channels)),
+        100000000, settings, firmware=FIRMWARE,
+    )
+    size, dwell, packet = stream_parameters(config)
+    assert packet == expected
+    assert packet * dwell / 100000000 <= 0.002
+    assert int(settings.buffer_seconds * 100000000 / (dwell * packet)) >= 32
+    assert check_transport(config, 100000000, settings) <= 256 * 1024 * 1024

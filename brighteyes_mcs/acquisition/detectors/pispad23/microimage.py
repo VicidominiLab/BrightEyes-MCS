@@ -94,8 +94,7 @@ class MicroimagePreview:
         for name, data in (("shared_image_xy", image), ("shared_fingerprint", self.fingerprints)):
             shared = self.shared_objects.get(name)
             if shared is not None:
-                with shared.get_lock():
-                    shared.get_numpy_handle()[:] = data
+                shared[:] = data
         return image
 
     def fingerprint_rate(self, mode, dwell_seconds):

@@ -4,6 +4,7 @@ import multiprocessing as mp
 import threading
 import time
 from types import SimpleNamespace
+from brighteyes_mcs.acquisition.processing_requests import ProcessingState
 
 import h5py
 import numpy as np
@@ -29,7 +30,7 @@ def run_worker(worker, config, timeout=15):
             worker.terminate()
             worker.join(3)
         pytest.fail("library worker did not stop")
-    assert worker.done.is_set()
+    assert worker.has_finished
     return worker.statistics()
 
 
@@ -42,7 +43,7 @@ def test_gui_heartbeat_loss_aborts_even_when_python_worker_keeps_polling(mode):
         worker.start()
         try:
             deadline = time.monotonic() + 10
-            while not worker.connected.is_set():
+            while not worker.is_connected:
                 assert time.monotonic() < deadline
                 worker.keep_alive()
                 assert worker.is_alive()
@@ -52,7 +53,7 @@ def test_gui_heartbeat_loss_aborts_even_when_python_worker_keeps_polling(mode):
                 worker.keep_alive()
                 assert worker.is_alive()
                 time.sleep(0.05)
-            assert worker.connected.is_set()
+            assert worker.is_connected
             worker.join(5)  # Freeze the GUI pulse while the worker still runs.
             assert not worker.is_alive()
             status = worker.statistics()
@@ -76,7 +77,10 @@ def test_terminated_mcs_worker_sends_abort_through_native_owner_death_guard(mode
         worker.configure(vars(pispad.AcquisitionConfig(addr=device.addr, mode=mode, width=4, height=1)))
         worker.start()
         try:
-            assert worker.connected.wait(10)
+            deadline = time.monotonic() + 10
+            while not worker.is_connected:
+                assert worker.is_alive() and time.monotonic() < deadline
+                time.sleep(0.01)
             worker.terminate()
             worker.join(3)
             deadline = time.monotonic() + 5
@@ -124,7 +128,7 @@ def test_library_worker_saves_timestamps_and_mcs_microimages(tmp_path, format, h
                                                             format=format))
         assert not status["error"]
         assert status["state"] == "complete"
-        assert shared["pispad23_uimg_status"]["total_dwells"] == 12
+        assert worker.statistics()["total_dwells"] == 12
     with h5py.File(mcs_path) as saved:
         assert saved["data"].shape == (1, 2, 2, 3, 1, 25)
         assert saved["pispad23_microimages"].attrs["complete"]
@@ -171,7 +175,7 @@ def test_worker_stops_while_waiting_for_configuration():
     worker.stop()
     worker.join(10)
     try:
-        assert not worker.is_alive() and worker.done.is_set()
+        assert not worker.is_alive() and worker.has_finished
         assert worker.statistics()["state"] == "interrupted"
     finally:
         if worker.is_alive():
@@ -207,7 +211,7 @@ def test_stop_drains_partial_event_and_marks_mcs_incomplete(tmp_path, h5_writer)
 
 
 def test_pipeline_uses_only_library_worker():
-    acquisition = SimpleNamespace(dim_x=2, dim_y=2, shared_dict={}, shared_objects={})
+    acquisition = SimpleNamespace(dim_x=2, dim_y=2, startup_settings={}, shared_objects={}, processing_state=ProcessingState())
     assert isinstance(PISPAD23MicroimagePipeline().make_acquisition_loop(acquisition, True),
                       LibraryMicroimageWorker)
 

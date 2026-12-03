@@ -45,8 +45,10 @@ flowchart TB
 
 The most important practical fact is that
 [`MainWindow`](../brighteyes_mcs/ui/qt/main_window.py) is still the real
-application orchestrator. New controllers and services exist, but they wrap or
-extract selected responsibilities; they do not yet replace the main window.
+composition root. Configuration, acquisition, preview and remote-control
+workflows delegate to Qt adapters with explicit state, widget and callback ports.
+Capability models own presentation state. Legacy window attributes expose those
+same fields for existing signals, plug-ins and REST consumers.
 
 ## Repository map
 
@@ -291,17 +293,23 @@ typed configuration is not yet the main runtime representation.
 - preview, fingerprint, FLIM, trace, FCS and monitor widgets;
 - timers for display refresh, acquisition progress and FPGA watchdog behavior;
 - optional `FastAPIServerThread` and `TtmRemoteManager` instances;
-- acquisition configuration mapping, finalization, HDF5 metadata and much of
-  the hardware command workflow.
+- stable signal and plug-in entry points delegating to `ConfigurationForm`,
+  `AcquisitionPresenter`, `PreviewPresenter`, and `RemoteControls` in `ui/qt`.
 
 `McsManager` owns:
 
 - `AcquisitionCoordinator`, which wraps start/stop and records backend errors;
 - `FpgaHandle`, which owns the NI-FPGA control process;
 - the selected `SpadDetectorPipeline` or `PISPAD23DetectorPipeline`;
-- `ProcessSupervisor`, `SharedMemoryRegistry`, `PreviewRepository`, and
+- `ProcessSupervisor`, `PreviewArrays`, `PreviewRepository`, and
   `AcquisitionStorage`;
-- multiprocessing events, manager dictionaries, counters and queues.
+- typed acquisition request/progress records, native configuration and numerical
+  streams, and owned GUI-local preview caches.
+
+See [Acquisition transport and ownership](sharedstream-architecture.md) for the
+complete channel inventory, capacities, lifecycle rules and external native
+boundaries. Python multiprocessing launches workers; it does not transport
+application acquisition payloads.
 
 ## Acquisition modes
 
@@ -315,7 +323,7 @@ These legacy modes use the NI scan-control FPGA session. The difference is how
 detector data are received, processed and stored. Selecting **TCP/IP - FPGA Flare**
 routes control to the separate `FlareController` and Qt-independent
 `FlareAcquisition` service in spawned worker processes. Qt polls results and a
-single-slot preview mailbox; Flare device work does not use `QThread`.
+latest-snapshot stream; Flare device work does not use `QThread`.
 Its HTTP client, listening TCP receiver, native U32
 decoder and recording path do not initialize NI. Slave acquisition is gated until
 firmware supports external NI timing. See [Kria Flare](flare.md) for supported
@@ -327,7 +335,7 @@ features, connection setup and diagnostics.
 flowchart LR
     subgraph SPAD_path[SPAD Array or SPAD_TTM]
         FPGAFIFO[NI-FPGA DMA FIFOs] --> RustReader[nifpga-fast-fifo-recv]
-        RustReader --> FifoQueue[receiver queue]
+        RustReader --> FifoQueue[epoch-scoped FIFO WordStreams]
         FifoQueue --> SpadPre[SpadDataPreProcess]
         FifoQueue --> SpadRaw[SpadRawStreamWriterProcess]
     end
@@ -341,10 +349,10 @@ flowchart LR
         PiLoop --> H5Queue
     end
 
-    SpadPre --> DataQueues[per-stream data queues]
+    SpadPre --> DataQueues[per-FIFO numerical WordStreams]
     DataQueues --> Loop[detector acquisition-loop process]
-    Loop --> SharedMem[shared preview arrays]
-    Loop --> H5Queue[HDF5 command queue]
+    Loop --> SharedMem[coherent preview SharedStream]
+    Loop --> H5Queue[role-owned HDF5 command streams]
     H5Queue --> H5Process[H5ManagerProcess]
     H5Process --> H5File[standard HDF5 file]
     SpadRaw --> RawFiles[RAW files]
@@ -360,14 +368,14 @@ provides a software source for development.
 
 | Process/thread | Purpose | Main communication |
 | --- | --- | --- |
-| Qt main thread | GUI, timers, configuration and orchestration | Qt signals, manager API, shared-array reads |
-| `NiFpgaControlProcess` | NI session, register and SPAD FIFO control | manager queues/events and Rust FIFO reader |
+| Qt main thread | GUI, timers, configuration and orchestration | Qt signals, typed requests and owned preview caches |
+| `NiFpgaControlProcess` | NI session, register and SPAD FIFO control | NI request/status records, directed register streams and native FIFO producers |
 | PI SPAD23R Rust worker | TCP receive, buffering, decoding and optional TDC RAW/HDF5 recording | mapped microimage FIFO and native status/controls |
-| `LibraryMicroimageWorker` | Pull completed microimages; MCS dwell processing, preview and frame assembly | mapped FIFO, shared preview arrays, standard HDF5 command queue |
-| detector preprocessor process | Batch/repack receiver payloads | receiver queue to per-stream data queues |
-| detector acquisition-loop process | Decode, aggregate, preview and request HDF5 writes | shared memory, shared dict, HDF5 command queue |
-| detector RAW writer process | Write native stream payloads directly | receiver queue to `.raw` files |
-| `H5ManagerProcess` | Own the HDF5 file and perform serialized writes | command/response queues |
+| `LibraryMicroimageWorker` | Pull completed microimages; MCS dwell processing, preview and frame assembly | mapped FIFO, owned scientific arrays, preview and HDF5 streams |
+| detector preprocessor process | Batch/repack receiver payloads | FIFO WordStreams to scientific WordStreams |
+| detector acquisition-loop process | Decode, aggregate, preview and request HDF5 writes | typed configuration/progress, preview snapshots and HDF5 streams |
+| detector RAW writer process | Write native stream payloads directly | FIFO WordStreams to `.raw` files with durable progress |
+| `H5ManagerProcess` | Own the HDF5 file and perform serialized writes | role-owned command/reply streams and writer status |
 | FastAPI server thread | Optional remote API through Uvicorn | Qt signals through `GuiApplicationGateway` |
 
 `ProcessSupervisor` registers the receiver, preprocessor, preview loop and RAW
@@ -375,15 +383,17 @@ writer by name. `AcquisitionStorage` separately owns the HDF5 writer process.
 
 ## Preview data
 
-In preview and normal modes, `SharedMemoryRegistry` allocates arrays for:
+In preview and normal modes, workers allocate local accumulators and the GUI
+allocates local caches for:
 
 - XY, XZ and ZY intensity projections;
 - RGB and lifetime/HCL image products;
 - detector fingerprint and mask;
 - autocorrelation, intensity trace and DFD trace.
 
-The acquisition-loop process writes these arrays. Qt timers read them through
-`PreviewRepository`/`PreviewController` and render them with pyqtgraph. RAW mode
+The acquisition-loop process publishes coherent typed generations into
+`ScientificPreview`. Qt timers consume owned arrays through `PreviewRepository`
+and render their local copies with pyqtgraph. Mask edits use processing requests. RAW mode
 intentionally disables these arrays and live preview processing.
 
 ## Lifecycle state: two current layers
@@ -545,13 +555,17 @@ and RAW acquisition, stop/reconnect, HDF5 conversion, TTM, plug-ins and REST.
 
 ### Still transitional
 
-- `MainWindow` remains large and owns many service, hardware,
-  configuration, rendering and finalization details.
-- `McsManager` is still a large mutable legacy backend, with newer coordinator,
-  storage, process and detector abstractions embedded inside it.
-- Typed `AcquisitionConfig` exists, but the legacy configuration dictionary is
-  still the effective GUI/runtime contract.
-- GUI lifecycle and backend lifecycle are separate state representations.
+- `MainWindow` remains large because it composes widgets, signal connections and
+  hardware controls. The four workflow adapters receive explicit ports and
+  capability-owned state through `workflow_bindings.py`.
+- `McsManager` remains mutable, but pipeline setup is separated into transport,
+  storage, preprocessor, startup configuration, worker creation and start stages.
+- `AcquisitionConfig` preserves legacy configuration data; `ScanParameters` is
+  the typed runtime snapshot used to calculate scan registers. Workers retain
+  their existing typed request/progress records and startup document schema.
+- GUI command state and backend transport state have different purposes. GUI
+  and REST status share one presentation model; backend progress remains owned
+  by its worker/coordinator.
 - Several plug-ins still access main-window internals.
 - Generated `main_window_design.py` is large and changes whenever the `.ui` file
   is regenerated; behavior should be edited in `main_window.py` or a focused
@@ -562,14 +576,15 @@ and RAW acquisition, stop/reconnect, HDF5 conversion, TTM, plug-ins and REST.
 | Change | Start here |
 | --- | --- |
 | App startup, first-run or shutdown | `application/bootstrap.py`, then `MainWindow.shutdown()` |
-| Scan start/stop or orchestration | `ui/qt/main_window.py`, `acquisition/manager.py`, `acquisition/coordinator.py` |
+| Scan start/stop or orchestration | `ui/qt/acquisition_presenter.py`, `acquisition/manager.py`, `acquisition/coordinator.py` |
 | NI register/FIFO behavior | `hardware/fpga.py`, `acquisition/workers/fpga.py`, `acquisition/fifo.py` |
 | SPAD processing | `acquisition/detectors/spad/` and `acquisition/workers/detectors/spad/` |
 | PI SPAD23R acquisition/preview | `acquisition/detectors/pispad23/`; native receive/decoding and simulation in `brighteyes-pispad-libs` |
-| Preview math/shared arrays | `acquisition/workers/acquisition_loop.py`, `acquisition/shared_memory.py`, `acquisition/preview.py` |
-| Preview presentation | `ui/controllers/preview.py`, `ui/qt/main_window.py`, `ui/qt/flim_image_view.py` |
+| Scientific processing and arrays | `acquisition/workers/scientific_processing.py`, `acquisition/workers/scientific_images.py`, `acquisition/workers/scientific_coordinates.py`, `acquisition/workers/scientific_frames.py`, `acquisition/preview_arrays.py`, `acquisition/preview.py` |
+| Preview presentation | `ui/qt/preview_presenter.py`, `ui/controllers/preview.py`, `ui/qt/flim_image_view.py` |
 | HDF5 or RAW format | `storage/`; update schema/compatibility tests and documentation |
-| `.cfg` compatibility | `storage/legacy_config.py`; preserve unknown and plug-in keys |
+| `.cfg` compatibility and forms | `storage/legacy_config.py`, `ui/qt/configuration_form.py`; preserve unknown and plug-in keys |
+| HTTP and TTM panels | `ui/qt/remote_controls.py`; public protocols remain in their API/hardware adapters |
 | REST API | `api/rest.py` and `application/gui_gateway.py` |
 | Plug-in framework or loading | `plugins/api.py`, `application/plugin_service.py` |
 | One built-in plug-in | only its package under `plugins/builtin/` where possible |

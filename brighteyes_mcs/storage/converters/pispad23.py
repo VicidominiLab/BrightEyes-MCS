@@ -8,6 +8,10 @@ import tempfile
 from ..tdc_metadata import ScanGeometry, copy_metadata, find_metadata, read_geometry
 
 
+def _stat_identity(stat):
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+
 class ConversionCancelled(Exception):
     pass
 
@@ -139,8 +143,7 @@ def convert_tdc_raw(raw, *, tdc_output=None, intensity_output=None, metadata=Non
                 if not target.exists():
                     continue
                 current = target.stat()
-                identity = lambda stat: (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
-                if identity(current) == identity(owned) and (
+                if _stat_identity(current) == _stat_identity(owned) and (
                         not stage.exists() or os.path.samefile(stage, target)):
                     target.unlink()
             raise

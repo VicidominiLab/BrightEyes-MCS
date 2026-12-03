@@ -20,13 +20,12 @@ class PISPAD23MicroimagePipeline(DisabledDetectorPipeline):
                           repetitions=trigger.repetitions if trigger else acquisition.dim_rep,
                           dwell_seconds=acquisition.time_resolution * acquisition.timebins_per_pixel
                           * acquisition.circ_points * acquisition.circ_repetition * 1e-6,
-                          snake_z=acquisition.shared_dict.get("snake_walk_z", False))
+                          snake_z=acquisition.startup_settings.get("snake_walk_z", False))
         self.worker = LibraryMicroimageWorker(
             acquisition.dim_x, acquisition.dim_y,
             getattr(acquisition, "pispad23_batch_size", 4096),
-            acquisition.shared_objects, acquisition.shared_dict,
-            snake=acquisition.shared_dict.get("snake_walk_xy", False),
-            saving=saving, mode=self.mode,
-            acquisition_done=getattr(acquisition, "acquisition_done_event", None),
+            acquisition.shared_objects, acquisition.startup_settings,
+            snake=acquisition.startup_settings.get("snake_walk_xy", False),
+            saving=saving, mode=self.mode, processing_state=acquisition.processing_state,
         )
         return self.worker

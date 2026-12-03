@@ -18,8 +18,8 @@ di Tecnologia (Italian Institute of Technology).
 
 ## Quick Start
 
-BrightEyes-MCS requires **Python 3.10 or newer**. Python **3.12 (64-bit)** is
-recommended, although any compatible Python version from 3.10 onward should be
+BrightEyes-MCS requires **Python 3.11 or newer**. Python **3.12 (64-bit)** is
+recommended, although any compatible Python version from 3.11 onward should be
 sufficient.
 
 Use any environment manager you prefer, such as Python `venv`, Conda, uv, or

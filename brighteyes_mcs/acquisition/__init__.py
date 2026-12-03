@@ -1,15 +1,24 @@
 """Acquisition orchestration independent from Qt presentation."""
 
-from .coordinator import AcquisitionCoordinator
-from .process_supervisor import ProcessSupervisor
-from .shared_memory import SharedMemoryRegistry
-from .storage import AcquisitionStorage
-from .preview import PreviewRepository
-from .settings import AcquisitionConfig, DetectorConfig, OutputConfig, ScanGeometry
-from .state import AcquisitionState
+from importlib import import_module
+
+_EXPORTS = {
+    "AcquisitionCoordinator": "coordinator", "ProcessSupervisor": "process_supervisor",
+    "PreviewArrays": "preview_arrays", "AcquisitionStorage": "storage",
+    "PreviewRepository": "preview", "AcquisitionState": "state",
+    **{name: "settings" for name in ("AcquisitionConfig", "DetectorConfig", "OutputConfig", "ScanGeometry")},
+}
+
+
+def __getattr__(name):
+    if name not in _EXPORTS:
+        raise AttributeError(name)
+    value = getattr(import_module(f".{_EXPORTS[name]}", __name__), name)
+    globals()[name] = value
+    return value
 
 __all__ = [
     "AcquisitionCoordinator", "AcquisitionStorage", "PreviewRepository",
-    "ProcessSupervisor", "SharedMemoryRegistry", "AcquisitionConfig",
+    "ProcessSupervisor", "PreviewArrays", "AcquisitionConfig",
     "AcquisitionState", "DetectorConfig", "OutputConfig", "ScanGeometry",
 ]

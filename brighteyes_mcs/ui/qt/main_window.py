@@ -1,6 +1,8 @@
 """main_window.py: BrightEyes-MCS - MainWindow."""
 from brighteyes_mcs.logging_setup import default_log_dir, logger, trace_action
 from ..controllers.software_trigger import SoftwareTriggerController
+from ...acquisition.scan_routing import ScanRouting
+from ...acquisition.managed_scan import ManagedScan
 
 __author__ = "Mattia Donato"
 __copyright__ = "Copyright (C) 2023, Istituto Italiano di Tecnologia"
@@ -20,7 +22,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QCheckBox,
     QDialog,
-    QDialogButtonBox,
     QFrame,
     QWidget,
     QVBoxLayout,
@@ -46,6 +47,10 @@ from datetime import datetime
 from xml.etree import ElementTree
 
 from .main_window_design import Ui_MainWindowDesign
+from .workflow_bindings import StateField, presentation_state, configuration_form
+from .workflow_bindings import acquisition_presenter
+from .workflow_bindings import preview_presenter
+from .workflow_bindings import remote_controls
 from .pispad23_timetagging import PISPAD23Timetagging
 from ..controllers.tag_clock import tag_duration_cycles, tag_period_cycles
 
@@ -72,15 +77,12 @@ from ..table_manager import TableManager
 from .register_browser import PATH_ROLE, VALUE_ROLE, RegisterBrowser
 from .register_workspace import RegisterWorkspace
 from ..controllers.registers import RegisterEditor
-from ...hardware.ttm import TtmRemoteManager
 from ...application.plugin_service import PluginManager
-from ...api import FastAPIServerThread
 from ...storage.raw import convert_raw_acquisition, metadata_filename, raw_output_files
 from ...acquisition.detectors.models import (
     DETECTOR_DISABLED,
     DETECTOR_FLARE_UI,
     detector_uses_flare,
-    DETECTOR_PISPAD23_TS_UIMG,
     DETECTOR_PISPAD23_UI,
     DETECTOR_SPAD_ARRAY,
     DETECTOR_SPAD_UI,
@@ -90,9 +92,9 @@ from ...acquisition.detectors.models import (
     detector_uses_nifpga_fifo,
     normalize_detector_model,
 )
-from ...storage.legacy_config import LegacyConfigurationCodec, NumpyJSONEncoder
-from ...storage.h5_schema import legacy_gui_metadata, legacy_raw_stream_metadata
-from ...storage.legacy_names import LEGACY_H5_REGISTER_NAME_MAP
+from ...storage.h5_schema import (
+    legacy_gui_metadata,
+)
 from ...hardware.register_names import normalize_register_names
 from ..controllers import ConfigurationController, LifecycleController, PreviewController
 from ...application.paths import (
@@ -100,20 +102,15 @@ from ...application.paths import (
     profile_directory,
     resource_path,
     resolve_legacy_path,
-    writable_config_path,
-    write_default_pointer,
 )
 
 import numpy as np
 import time
 
 import psutil
-import requests
 
-import json
 import h5py
 import traceback
-from ...storage.h5 import H5Manager
 
 import os, sys
 
@@ -131,23 +128,6 @@ except ImportError:
 
 # ================== end of imports ====================================
 
-PISPAD23_TIMETAGGING_CONFIGURATION_KEYS = (
-    "pispad23ttm_enabled",
-    "pispad23_channels",
-    "pispad23_external_frame",
-    "pispad23_intensity_dwell_us",
-    "pispad23ttm_folder",
-    "pispad23ttm_format",
-    "pispad23_verbosity",
-    "pispad23ttm_address",
-    "pispad23ttm_uimg_buffer",
-    "pispad23ttm_uimg_batch",
-    "pispad23ttm_margin",
-    "pispad23ttm_preview_margin",
-    "pispad23ttm_settle",
-    "pispad23ttm_timeout",
-    "no_mcs_save_with_ttm",
-)
 
 
 pg.setConfigOption("background", "k")
@@ -186,6 +166,81 @@ class MainWindow(QMainWindow):
     }
     FPGA_IDLE_TIMEOUT_SECONDS = 5.0
     FPGA_WATCHDOG_INTERVAL_MS = 500
+
+    # Compatibility attributes share the workflow state; no copies are stored here.
+    DFD_nbins = StateField('run', 'dfd_nbins')
+    _auto_lifetime_correction_completed = StateField('run', 'auto_lifetime_correction_completed')
+    _continuous_preview = StateField('run', 'continuous_preview')
+    _keep_fpga_on_requested = StateField('run', 'keep_fpga_on_requested')
+    _loaded_configuration_payload = StateField('configuration', 'loaded_configuration_payload')
+    _loading_configuration_file = StateField('configuration', 'loading_configuration_file')
+    _mcs_saving_suppressed = StateField('run', 'saving_suppressed')
+    _ni_start_waiting = StateField('run', 'ni_start_waiting')
+    _pending_program_state_after_stop = StateField('run', 'pending_program_state_after_stop')
+    _waiting_for_pispad23 = StateField('run', 'waiting_for_pispad23')
+    acquisition_run_id = StateField('run', 'acquisition_run_id')
+    activeFile = StateField('run', 'active_file')
+    autoscale_image = StateField('display', 'autoscale_image')
+    clock_base = StateField('run', 'clock_base_mhz')
+    completed_acquisition_count = StateField('run', 'completed_acquisition_count')
+    configurationFPGA_dict = StateField('run', 'configuration_fpga_dict')
+    configurationGUI_dict_beforeStart = StateField('run', 'configuration_gui_dict_before_start')
+    configuration_controller = StateField('services', 'configuration_controller')
+    configuration_helper = StateField('configuration', 'configuration_helper')
+    currentImage = StateField('run', 'current_image')
+    currentImage_pixels = StateField('run', 'current_image_pixels')
+    currentImage_pos = StateField('run', 'current_image_pos')
+    currentImage_size = StateField('run', 'current_image_size')
+    current_number_px_x = StateField('run', 'current_number_px_x')
+    current_number_px_y = StateField('run', 'current_number_px_y')
+    current_number_px_z = StateField('run', 'current_number_px_z')
+    current_plot_size_x_um = StateField('run', 'current_plot_size_x_um')
+    current_plot_size_y_um = StateField('run', 'current_plot_size_y_um')
+    current_plot_size_z_um = StateField('run', 'current_plot_size_z_um')
+    dfd_cycle_mhz = StateField('run', 'dfd_cycle_mhz')
+    dfd_enable = StateField('run', 'dfd_enable')
+    do_not_save = StateField('run', 'do_not_save')
+    fingerprint_mask = StateField('display', 'fingerprint_mask')
+    fingerprint_visualization = StateField('display', 'fingerprint_visualization')
+    flare = StateField('services', 'flare')
+    http_server_thread = StateField('remote', 'http_server_thread')
+    last_acquisition_completed_at = StateField('run', 'last_acquisition_completed_at')
+    last_acquisition_started_at = StateField('run', 'last_acquisition_started_at')
+    last_completed_filename = StateField('run', 'last_completed_filename')
+    last_preview_started_at = StateField('run', 'last_preview_started_at')
+    last_requested_filename = StateField('run', 'last_requested_filename')
+    last_saved_filename = StateField('run', 'last_saved_filename')
+    latest_dfd_tau_fit_ns = StateField('display', 'latest_dfd_tau_fit_ns')
+    lock_parameters_changed_call = StateField('configuration', 'lock_parameters_changed_call')
+    lock_range_changing = StateField('configuration', 'lock_range_changing')
+    lockspatialSettingsChanged = StateField('run', 'lockspatial_settings_changed')
+    mcs_manager = StateField('services', 'manager')
+    my_tick_counter = StateField('display', 'my_tick_counter')
+    nrepetition_before_run_preview = StateField('run', 'nrepetition_before_run_preview')
+    pispad23_timetagging = StateField('services', 'pispad23_timetagging')
+    plugin_autoload = StateField('configuration', 'plugin_autoload')
+    plugin_configuration = StateField('configuration', 'plugin_configuration')
+    plugin_configuration_files = StateField('configuration', 'plugin_configuration_files')
+    plugin_manager = StateField('services', 'plugin_manager')
+    plugin_signals = StateField('services', 'plugin_signals')
+    preview_controller = StateField('services', 'preview_controller')
+    preview_run_id = StateField('run', 'preview_run_id')
+    program_state = StateField('run', 'program_state')
+    program_state_changed_at = StateField('run', 'program_state_changed_at')
+    program_state_reason = StateField('run', 'program_state_reason')
+    raw_stream_mode = StateField('run', 'raw_stream_mode')
+    raw_stream_output_files = StateField('run', 'raw_stream_output_files')
+    selected_channel = StateField('display', 'selected_channel')
+    snake_walk_Activate_XY = StateField('run', 'snake_walk_xy')
+    snake_walk_Activate_Z = StateField('run', 'snake_walk_z')
+    software_trigger = StateField('services', 'software_trigger')
+    spad_channels = StateField('run', 'channels')
+    started_normal = StateField('run', 'started_normal')
+    started_preview = StateField('run', 'started_preview')
+    timerUttmWatchDog = StateField('remote', 'timer_uttm_watch_dog')
+    timerUttmWatchDog_mutex = StateField('remote', 'timer_uttm_watch_dog_mutex')
+    ttm_remote_manager = StateField('remote', 'ttm_remote_manager')
+    uttm_laser_widget = StateField('remote', 'uttm_laser_widget')
 
     def __init__(self, args=None):
         install_scientific_locale()
@@ -620,6 +675,15 @@ class MainWindow(QMainWindow):
         self.timerFPGAWatchdog.start()
         self._update_fpga_connection_button()
         if hasattr(self.ui, "comboBox_detector_model"):
+            from .scan_selector import ScanSelector
+            from .flare_sync_outputs import FlareSyncOutputs
+            self.ui.scan_selector = ScanSelector(self.ui.comboBox_detector_model, self.detectorModelChanged)
+            self.ui.verticalLayout_fpga_backends.insertWidget(0, self.ui.scan_selector)
+            self.ui.comboBox_detector_model.setToolTip("Change the scan controller under Config / FPGA.")
+            self.ui.label_flare_2.hide()
+            self.ui.comboBox_flare_mode.hide()
+            self.ui.flare_sync_outputs = FlareSyncOutputs(self.ui.tab_fpga_flare)
+            self.ui.gridLayout_flare_settings.addWidget(self.ui.flare_sync_outputs, 15, 0, 1, 2)
             self.ui.comboBox_detector_model.currentTextChanged.connect(
                 self.detectorModelChanged
             )
@@ -905,40 +969,25 @@ class MainWindow(QMainWindow):
         """
         Update the main runtime state and keep the GUI label in sync.
         """
-        self.lifecycle_controller.transition(self, state, reason)
+        self.lifecycle_controller.transition(presentation_state(self).run, state, reason)
         self._update_program_state_label()
 
     def get_state_payload(self):
         """
         Return only the current program state.
         """
-        return self.lifecycle_controller.state_payload(self)
+        return self.lifecycle_controller.state_payload(presentation_state(self).run)
 
     def get_full_status_payload(self):
         """
         Return the extended status payload consumed by the HTTP server.
         """
-        return self.lifecycle_controller.full_status_payload(self)
+        return self.lifecycle_controller.full_status_payload(
+            presentation_state(self).run, allowed_states=self.PROGRAM_STATES,
+            http_server_running=self.http_server_thread is not None,
+        )
 
     # @staticmethod
-    # def _add_padding_to_plot_widget(plot_widget, padding=0.1):
-    #     """
-    #     zooms out the view of a plot widget to show 'padding' around the contents of a PlotWidget
-    #     :param plot_widget: The widget to add padding to
-    #     :param padding: the percentage of padding expressed between 0.0 and 1.0
-    #     :return:
-    #     """
-    #     debug("_add_padding_to_plot_widget")
-    #     width = plot_widget.sceneRect().width() * (1.0 + padding)
-    #     height = plot_widget.sceneRect().height() * (1.0 + padding)
-    #     center = plot_widget.sceneRect().center()
-    #     zoom_rect = QRectF(
-    #         center.x() - width / 2.0, center.y() - height / 2.0, width, height
-    #     )
-    #
-    #     plot_widget.fitInView(zoom_rect)
-
-
     @Slot()
     @trace_action
     def httpServerCheckBoxChanged(self):
@@ -950,721 +999,38 @@ class MainWindow(QMainWindow):
         else:
             self.httpApiServer_stop()
     def httpApiServer_start(self):
-        """
-        Starts the FastAPI HTTP server
-        """
-        logger.debug("httpApiServer_start()")
-        if self.http_server_thread is None:
-            self.http_server_thread = FastAPIServerThread(self, self.ui.lineEdit_httpAddr.text(), int(self.ui.lineEdit_httpPort.text()))
-            logger.debug("HTTP Server FastAPIServerThread Start")
-            self.http_server_thread.start()
-            self.ui.label_httpLink.setOpenExternalLinks(True)
-            self.ui.label_httpLink.setText('<a href="http://%s:%s/docs">http://%s:%s/docs</a>' %
-                                           (self.ui.lineEdit_httpAddr.text(), self.ui.lineEdit_httpPort.text(),
-                                            self.ui.lineEdit_httpAddr.text(), self.ui.lineEdit_httpPort.text()))
-        else:
-            logger.debug("HTTP Server FastAPIServerThread ALREADY RUNNING")
+        with remote_controls(self) as workflow:
+            return workflow.httpApiServer_start()
 
     def httpApiServer_stop(self):
-        """
-        Stops the FastAPI HTTP server
-        """
-        logger.debug("htttApiServer_stop()")
-        self.http_server_thread.stop()
-        logger.debug("HTTP Server FastAPIServerThread Stop")
-        self.http_server_thread.join()
-        logger.debug("HTTP Server FastAPIServerThread Join")
-        self.http_server_thread=None
+        with remote_controls(self) as workflow:
+            return workflow.httpApiServer_stop()
 
     def configuration_helper_init(self):
-        """
-        Return a dictionary with the configuration helper for the GUI elements
-        They are used both for configuration saving and loading, and macros.
-        """
-        configuration_helper = {}
-
-        configuration_helper["fcs"] = (
-            "FCS Preview",
-            bool,
-            self.ui.checkBox_fcs_preview,
-            True,
-        )
-        configuration_helper["circular_active"] = (
-            "Circular Motion",
-            bool,
-            self.ui.checkBox_circular,
-            True,
-        )
-        configuration_helper["circular_radius_nm"] = (
-            "Circular Radius (nm)",
-            float,
-            self.ui.spinBox_circular_radius_nm,
-            True,
-        )
-        configuration_helper["circular_points"] = (
-            "Circular Points",
-            int,
-            self.ui.spinBox_circular_points,
-            True,
-        )
-        configuration_helper["circular_repetition"] = (
-            "Circular Repetition",
-            int,
-            self.ui.spinBox_circular_repetition,
-            True,
-        )
-        configuration_helper["lissajous_active"] = (
-            "Lissajous Curve",
-            bool,
-            self.ui.checkBox_lissajous,
-            True,
-        )
-        configuration_helper["lissajous_open_curve"] = (
-            "Open Lissajous Curve",
-            bool,
-            self.ui.checkBox_lissajous_opencurve,
-            True,
-        )
-        configuration_helper["lissajous_omega_x"] = (
-            "Lissajous Omega X",
-            int,
-            self.ui.spinBox_lissajous_omega_x,
-            True,
-        )
-        configuration_helper["lissajous_omega_y"] = (
-            "Lissajous Omega Y",
-            int,
-            self.ui.spinBox_lissajous_omega_y,
-            True,
-        )
-        configuration_helper["lissajous_phase_deg"] = (
-            "Lissajous Rotation Phase (degree)",
-            int,
-            self.ui.spinBox_lissajous_phase_deg,
-            True,
-        )
-        configuration_helper["lissajous_first_position"] = (
-            "Lissajous First Array Position",
-            int,
-            self.ui.spinBox_lissajous_firstposition,
-            True,
-        )
-        configuration_helper["slave_mode_enable"] = (
-            "Slave Mode Enable",
-            bool,
-            self.ui.checkBox_slavemode_enable,
-            False,
-        )
-        configuration_helper["slave_mode_type"] = (
-            "Slave Mode Type",
-            str,
-            self.ui.comboBox_slavemode_type,
-            False,
-        )
-        configuration_helper["sw_trigger_enable"] = (
-            "Software frame trigger", bool, self.ui.checkBox_sw_trigger_enable, False,
-        )
-        configuration_helper["sw_trigger_laser_off"] = (
-            "Switch off lasers between frames", bool, self.ui.checkBox_sw_trigger_laser_off, False,
-        )
-        configuration_helper["offset_x_um"] = (
-            "X Offset (um)",
-            float,
-            self.ui.spinBox_off_x_um,
-            True,
-        )
-        configuration_helper["offset_y_um"] = (
-            "Y Offset (um)",
-            float,
-            self.ui.spinBox_off_y_um,
-            True,
-        )
-        configuration_helper["offset_z_um"] = (
-            "Z Offset (um)",
-            float,
-            self.ui.spinBox_off_z_um,
-            True,
-        )
-
-        configuration_helper["offset_x"] = (
-            "X Position (V)",
-            float,
-            self.ui.label_off_x_V,
-            False,
-        )
-        configuration_helper["offset_y"] = (
-            "Y Position (V)",
-            float,
-            self.ui.label_off_y_V,
-            False,
-        )
-        configuration_helper["offset_z"] = (
-            "Z Position (V)",
-            float,
-            self.ui.label_off_z_V,
-            False,
-        )
-
-        configuration_helper["range_x"] = (
-            "X Range (um)",
-            float,
-            self.ui.spinBox_range_x,
-            True,
-        )
-        configuration_helper["range_y"] = (
-            "Y Range (um)",
-            float,
-            self.ui.spinBox_range_y,
-            True,
-        )
-        configuration_helper["range_z"] = (
-            "Z Range (um)",
-            float,
-            self.ui.spinBox_range_z,
-            True,
-        )
-
-        configuration_helper["time_resolution"] = (
-            "Time Resolution (um)",
-            float,
-            self.ui.spinBox_timeresolution,
-            True,
-        )
-        configuration_helper["timebin_per_pixel"] = (
-            "Time Bin per Pixel",
-            int,
-            self.ui.spinBox_time_bin_per_px,
-            True,
-        )
-        configuration_helper["tag_clock_mode"] = (
-            "Tag clock duration mode", str, self.ui.comboBox_tag_clock_mode, True,
-        )
-        configuration_helper["tag_clock_duty_cycle"] = (
-            "Tag clock duty cycle (%)", float, self.ui.doubleSpinBox_tag_clock_duty_cycle, True,
-        )
-        configuration_helper["tag_clock_fixed_cycles"] = (
-            "Tag clock fixed cycles", int, self.ui.spinBox_tag_clock_fixed_cycles, True,
-        )
-        for axis, label in (("y", "Line (Y)"), ("z", "Frame (Z)")):
-            for suffix, caption, mtype, widget in (
-                ("mode", "mode", str, "comboBox"),
-                ("duty_cycle", "duty cycle (%)", float, "doubleSpinBox"),
-                ("fixed_cycles", "fixed cycles", int, "spinBox"),
-            ):
-                name = f"tag_{axis}_clock_{suffix}"
-                configuration_helper[name] = (
-                    f"{label} tag {caption}", mtype, getattr(self.ui, f"{widget}_{name}"), True,
-                )
-        for name, label in (
-            ("tag_x_clock_invert", "Invert pixel (X) tag"),
-            ("tag_y_clock_invert", "Invert line (Y) tag"),
-            ("tag_z_clock_invert", "Invert frame (Z) tag"),
-            ("tag_exclude_first_x", "Skip first X tag of each line"),
-            ("tag_exclude_first_y", "Skip first Y tag of each frame"),
-            ("tag_exclude_first_y_for_x", "Skip all X tags on first line of each frame"),
-            ("tag_exclude_last_x", "Skip last X tag of each line"),
-            ("tag_exclude_last_y", "Skip last Y tag of each frame"),
-            ("tag_exclude_last_y_for_x", "Skip all X tags on last line of each frame"),
-        ):
-            configuration_helper[name] = (label, bool, getattr(self.ui, "checkBox_" + name), True)
-        configuration_helper["nx"] = ("#x", int, self.ui.spinBox_nx, True)
-        configuration_helper["ny"] = ("#y", int, self.ui.spinBox_ny, True)
-        configuration_helper["nframe"] = ("#frame", int, self.ui.spinBox_nframe, True)
-        configuration_helper["nrep"] = (
-            "#repetition",
-            int,
-            self.ui.spinBox_nrepetition,
-            True,
-        )
-
-        configuration_helper["calib_x"] = (
-            "X Calib. (V/um)",
-            float,
-            self.ui.spinBox_calib_x,
-            False,
-        )
-        configuration_helper["calib_y"] = (
-            "Y Calib. (V/um)",
-            float,
-            self.ui.spinBox_calib_y,
-            False,
-        )
-        configuration_helper["calib_z"] = (
-            "Z Calib. (V/um)",
-            float,
-            self.ui.spinBox_calib_z,
-            False,
-        )
-
-        configuration_helper["preview_autoscale"] = (
-            "Preview Autoscale",
-            bool,
-            self.ui.checkBox_autoscale_img,
-            False,
-        )
-        for key, label, kind, widget in (
-            ("lifetime_auto_counts", "Lifetime Auto V/L", bool, self.ui.checkBox_lifetime_auto_counts),
-            ("lifetime_auto_counts_zero", "Lifetime Auto V/L From Zero", bool, self.ui.checkBox_lifetime_auto_counts_zero),
-            ("lifetime_auto_quality", "Lifetime Auto S/C", bool, self.ui.checkBox_lifetime_auto_quality),
-            ("lifetime_hue_wrap", "Lifetime Wrap H", bool, self.ui.checkBox_lifetime_hue_wrap),
-            ("lifetime_wrap_mode", "Lifetime Wrap Mode", str, self.ui.comboBox_lifetime_wrap_mode),
-            ("lifetime_hue_shift", "Lifetime Hue Shift (degrees)", float, self.ui.doubleSpinBox_lifetime_hue_shift),
-            ("lifetime_value_gamma", "Preview Gamma", float, self.ui.doubleSpinBox_lifetime_value_gamma),
-            ("lifetime_equalize_hue", "Lifetime Equalize H", bool, self.ui.checkBox_lifetime_equalize_hue),
-            ("lifetime_equalize_counts", "Lifetime Equalize V/L", bool, self.ui.checkBox_lifetime_equalize_counts),
-            ("lifetime_analysis_interval", "Lifetime Histogram Update (s)", float, self.ui.doubleSpinBox_lifetime_analysis_interval),
-            ("lifetime_percentile_low", "Lifetime Lower Percentile", float, self.ui.doubleSpinBox_lifetime_percentile_low),
-            ("lifetime_percentile_high", "Lifetime Upper Percentile", float, self.ui.doubleSpinBox_lifetime_percentile_high),
-        ):
-            configuration_helper[key] = (label, kind, widget, False)
-        configuration_helper["preview_invert_ctrl"] = (
-            "Invert Preview Ctrl Behavior",
-            bool,
-            self.ui.checkBox_invertPreviewCtrl,
-            False,
-        )
-        configuration_helper["preview_grid_over_image"] = (
-            "Grid Over Preview Image",
-            bool,
-            self.ui.checkBox_gridOverImage,
-            False,
-        )
-        configuration_helper["projection"] = (
-            "Preview Projection",
-            str,
-            self.ui.comboBox_view_projection,
-            True,
-        )
-        configuration_helper["preview_channel"] = (
-            "Preview Ch.",
-            str,
-            self.ui.comboBox_plot_channel,
-            True,
-        )
-        configuration_helper["fingerprint_visualization"] = (
-            "FingerPrint Visual.",
-            str,
-            self.ui.comboBox_fingerprint,
-            False,
-        )
-        configuration_helper["fingerprint_autoscale"] = (
-            "FingerPrint Autoscale",
-            bool,
-            self.ui.checkBox_autoscale_fingerprint,
-            False,
-        )
-        configuration_helper["ratio_xy_locked"] = (
-            "Ratio XY locked",
-            bool,
-            self.ui.checkBoxLockRatio,
-            False,
-        )
-
-        configuration_helper["waitOnlyFirstTime"] = (
-            "Wait Only First Time",
-            bool,
-            self.ui.checkBox_waitOnlyFirstTime,
-            True,
-        )
-
-        configuration_helper["waitAfterFrame"] = (
-            "Wait After Laser",
-            float,
-            self.ui.spinBox_waitAfterFrame,
-            True,
-        )
-        configuration_helper["laserOffAfterMeas"] = (
-            "Turn OFF laser after meas.",
-            bool,
-            self.ui.checkBox_laserOffAfterMeas,
-            True,
-        )
-
-        configuration_helper["offsetExtra_x"] = (
-            "Offset ext. X (V)",
-            float,
-            self.ui.spinBox_offExtra_x_V,
-            False,
-        )
-        configuration_helper["offsetExtra_y"] = (
-            "Offset ext. Y (V)",
-            float,
-            self.ui.spinBox_offExtra_y_V,
-            False,
-        )
-        configuration_helper["offsetExtra_z"] = (
-            "Offset ext. Z (V)",
-            float,
-            self.ui.spinBox_offExtra_z_V,
-            False,
-        )
-
-        configuration_helper["min_x_V"] = (
-            "Min. X (V)",
-            float,
-            self.ui.spinBox_min_x_V,
-            False,
-        )
-        configuration_helper["min_y_V"] = (
-            "Min. Y (V)",
-            float,
-            self.ui.spinBox_min_y_V,
-            False,
-        )
-        configuration_helper["min_z_V"] = (
-            "Min. Z (V)",
-            float,
-            self.ui.spinBox_min_z_V,
-            False,
-        )
-
-        configuration_helper["max_x_V"] = (
-            "Max. X (V)",
-            float,
-            self.ui.spinBox_max_x_V,
-            False,
-        )
-        configuration_helper["max_y_V"] = (
-            "Max. Y (V)",
-            float,
-            self.ui.spinBox_max_y_V,
-            False,
-        )
-        configuration_helper["max_z_V"] = (
-            "Max. Z (V)",
-            float,
-            self.ui.spinBox_max_z_V,
-            False,
-        )
-
-        # configuration_helper["PMT_Threshold"] = ("PMT Thr. (V)", float, self.ui.spinBox_PMT_Threshold, False)
-        # configuration_helper["PMT_Threshold_Min"] = (
-        #     "PMT Thr. Min (V)", float, self.ui.spinBox_PMT_Threshold_Min, False)
-        # configuration_helper["PMT_Threshold_Max"] = (
-        #     "PMT Thr. Max (V)", float, self.ui.spinBox_PMT_Threshold_Max, False)
-
-        configuration_helper["spad_vr0"] = (
-            "SPAD VR0",
-            bool,
-            self.ui.checkBox_SPAD_VR0,
-            False,
-        )
-
-        configuration_helper["spad_vr1"] = (
-            "SPAD VR1",
-            bool,
-            self.ui.checkBox_SPAD_VR1,
-            False,
-        )
-
-        configuration_helper["default_offset_x_um"] = (
-            "Default Offset X (um)",
-            float,
-            self.ui.spinBox_default_off_x_um,
-            False,
-        )
-        configuration_helper["default_offset_y_um"] = (
-            "Default Offset Y (um)",
-            float,
-            self.ui.spinBox_default_off_y_um,
-            False,
-        )
-        configuration_helper["default_offset_z_um"] = (
-            "Default Offset Z (um)",
-            float,
-            self.ui.spinBox_default_off_z_um,
-            False,
-        )
-
-        configuration_helper["default_range_x"] = (
-            "Default Range X (um)",
-            float,
-            self.ui.spinBox_default_range_x,
-            False,
-        )
-        configuration_helper["default_range_y"] = (
-            "Default Range Y (um)",
-            float,
-            self.ui.spinBox_default_range_y,
-            False,
-        )
-        configuration_helper["default_range_z"] = (
-            "Default Range Z (um)",
-            float,
-            self.ui.spinBox_default_range_z,
-            False,
-        )
-
-        configuration_helper["laser_1_enable"] = (
-            "Laser 0 En.",
-            bool,
-            self.ui.checkBox_laser0,
-            True,
-        )
-        configuration_helper["laser_2_enable"] = (
-            "Laser 1 En.",
-            bool,
-            self.ui.checkBox_laser1,
-            True,
-        )
-        configuration_helper["laser_3_enable"] = (
-            "Laser 2 En.",
-            bool,
-            self.ui.checkBox_laser2,
-            True,
-        )
-        configuration_helper["laser_4_enable"] = (
-            "Laser 3 En.",
-            bool,
-            self.ui.checkBox_laser3,
-            True,
-        )
-
-        configuration_helper["ch_preview"] = (
-            "Preview Channel",
-            str,
-            self.ui.comboBox_plot_channel,
-            True,
-        )
-
-        configuration_helper["waitForLaser"] = (
-            "Delay Laser (s)",
-            float,
-            self.ui.spinBox_waitForLaser,
-            True,
-        )
-        configuration_helper["waitAfterFrame"] = (
-            "Delay Between Rep (s)",
-            float,
-            self.ui.spinBox_waitAfterFrame,
-            True,
-        )
-
-        configuration_helper["defaultFolder"] = (
-            "Default Folder",
-            str,
-            self.ui.lineEdit_destinationfolder,
-            False,
-        )
-        configuration_helper["filename"] = (
-            "Filename",
-            str,
-            self.ui.lineEdit_filename,
-            True,
-        )
-
-        configuration_helper["spad_channels"] = (
-            "SPAD channels",
-            str,
-            self.ui.comboBox_spad_channels,
-            False,
-        )
-        configuration_helper["lifetime_channel"] = (
-            "DFD Lifetime Source", str, self.ui.comboBox_lifetime_channel, False,
-        )
-        configuration_helper["lifetime_estimator"] = (
-            "DFD Preview Lifetime Estimator", str, self.ui.comboBox_lifetime_estimator, False,
-        )
-
-        configuration_helper["detector_model"] = (
-            "Detector",
-            str,
-            self.ui.comboBox_detector_model,
-            False,
-        )
-
-        configuration_helper["comment"] = (
-            "Comment",
-            str,
-            self.ui.lineEdit_comment,
-            True,
-        )
-
-        configuration_helper["bitFile"] = (
-            "Bit File",
-            str,
-            self.ui.lineEdit_fpgabitfile,
-            False,
-        )
-        configuration_helper["niAddr"] = (
-            "Ni Addr",
-            str,
-            self.ui.lineEdit_ni_addr,
-            False,
-        )
-
-        configuration_helper["bitFile2"] = (
-            "Bit File 2",
-            str,
-            self.ui.lineEdit_fpga2bitfile,
-            False,
-        )
-        configuration_helper["niAddr2"] = (
-            "Ni Addr 2",
-            str,
-            self.ui.lineEdit_ni2addr,
-            False,
-        )
-
-        configuration_helper["spad_cmd_length"] = (
-            "SPAD Command Length",
-            str,
-            self.ui.lineEdit_spad_length,
-            False,
-        )
-        configuration_helper["spad_cmd_data"] = (
-            "SPAD Command Data",
-            str,
-            self.ui.lineEdit_spad_data,
-            False,
-        )
-        configuration_helper["spad_cmd_invert"] = (
-            "SPAD Command Invert",
-            bool,
-            self.ui.checkBox_spad_invert,
-            False,
-        )
-
-        configuration_helper["DFDnbins"] = (
-            "DFDnbins",
-            float,
-            self.ui.spinBox_DFD_nbins,
-            False,
-        )
-        configuration_helper["DFD_laser_debug"] = (
-            "DFD Laser Debug",
-            bool,
-            self.ui.checkBox_DFD_LaserDebug,
-            False,
-        )
-        configuration_helper["dfd_reference_histogram_decimation_factor"] = (
-            "Flare reference histogram decimation", int,
-            self.ui.spinBox_flare_reference_decimation, False,
-        )
-        configuration_helper["clk_base_multiplier"] = (
-            "Clock Base Multiplier",
-            int,
-            self.ui.spinBox_clk_base_multiplier,
-            False,
-        )
-        configuration_helper["analog_input_a"] = (
-            "Analog Input A",
-            str,
-            self.ui.comboBox_analogSelect_A,
-            False,
-        )
-        configuration_helper["analog_input_b"] = (
-            "Analog Input B",
-            str,
-            self.ui.comboBox_analogSelect_B,
-            False,
-        )
-        configuration_helper["analog_a_differentiate"] = (
-            "Analog A Differentiate",
-            bool,
-            self.ui.checkBox_analog_in_differentiate_A,
-            False,
-        )
-        configuration_helper["analog_b_differentiate"] = (
-            "Analog B Differentiate",
-            bool,
-            self.ui.checkBox_analog_in_differentiate_B,
-            False,
-        )
-        configuration_helper["analog_integrate_ai0"] = (
-            "Analog Integrate AI0",
-            bool,
-            self.ui.checkBox_analog_in_integrate_AI0,
-            False,
-        )
-        configuration_helper["analog_integrate_ai1"] = (
-            "Analog Integrate AI1",
-            bool,
-            self.ui.checkBox_analog_in_integrate_AI1,
-            False,
-        )
-        configuration_helper["analog_integrate_ai2"] = (
-            "Analog Integrate AI2",
-            bool,
-            self.ui.checkBox_analog_in_integrate_AI2,
-            False,
-        )
-        configuration_helper["analog_integrate_ai3"] = (
-            "Analog Integrate AI3",
-            bool,
-            self.ui.checkBox_analog_in_integrate_AI3,
-            False,
-        )
-
-        for laser_idx in range(1, 13):
-            configuration_helper["laser_sequence_%d" % laser_idx] = (
-                "Laser Sequence %d" % laser_idx,
-                str,
-                getattr(self.ui, "comboLaserSeq_%d" % laser_idx),
-                False,
-            )
-
-        configuration_helper["backendDataRecv"] = (
-            "backendDataRecv",
-            str,
-            self.ui.comboBox_fifobackend,
-            False,
-        )
-
-        configuration_helper["bitFile_sign"] = (
-            "bitFile_sign",
-            str,
-            self.ui.label_bitfile_signature,
-            False,
-        )
-
-        configuration_helper["bitFile2_sign"] = (
-            "bitFile2_sign",
-            str,
-            self.ui.label_bitfile_signature_2,
-            False,
-        )
-
-        configuration_helper["plugins"] = ("Plugins", dict, None, False)
-
-        return configuration_helper
+        with configuration_form(self) as workflow:
+            return workflow.configuration_helper_init()
 
     def configuration_helper_analog_output_init(self):
-        """
-        Return configuration helper entries for the dynamically built analog output widgets.
-        """
-        configuration_helper = {}
-        for ch in range(0, 8):
-            configuration_helper["analog_out_selector_%d" % ch] = (
-                "Analog Out Selector %d" % ch,
-                str,
-                self.ui.comboBox_AnalogOut[ch],
-                False,
-            )
-            configuration_helper["analog_out_value_%d" % ch] = (
-                "Analog Out Value %d" % ch,
-                float,
-                self.ui.spinBox_AnalogOut[ch],
-                False,
-            )
-            configuration_helper["analog_out_enabled_%d" % ch] = (
-                "Analog Out Enabled %d" % ch,
-                bool,
-                self.ui.checkBox_AnalogOut[ch],
-                False,
-            )
-
-        return configuration_helper
+        with configuration_form(self) as workflow:
+            return workflow.configuration_helper_analog_output_init()
 
     @Slot(str)
     @trace_action
     def detectorModelChanged(self, detector_model):
         detector_model = detector_model or DETECTOR_SPAD_ARRAY
+        selector = getattr(self.ui, "scan_selector", None)
+        if selector is not None:
+            selector.sync()
+            route = selector.route
+            self.ui.flare_sync_outputs.setVisible(route.scan_only_flare or route.flare_pi or route.flare_ni)
+        flare_selected = detector_uses_flare(detector_model) or (
+            selector is not None and selector.route.scan_only_flare
+        )
         flare = getattr(self, "flare", None)
         if flare is not None:
-            if detector_uses_flare(detector_model) and not flare.selected and self.mcs_manager.is_connected:
+            if flare_selected and not flare.selected and self.mcs_manager.is_connected:
                 self.disconnectFPGA()
-            flare.selection_changed(detector_model)
+            flare.selection_changed(DETECTOR_FLARE_UI if flare_selected else detector_model)
         self.mcs_manager.set_detector_model(detector_model)
         if hasattr(self.ui, "comboBox_fifobackend"):
             self.ui.comboBox_fifobackend.setEnabled(
@@ -2346,54 +1712,9 @@ class MainWindow(QMainWindow):
                 logger.debug("call guiReadyEvent from showEvent")
                 QTimer.singleShot(10, self.guiReadyEvent)
 
-    # @Slot()
-    # def mouseMovedOnImage(self, ev):
-    #     debug("self.mouseMovedOnImage", ev)
-
-    # @Slot()
-    # def pmtThresholdChanged(self, value=0):
-    #     debug("pmtThresholdChanged")
-    #     self.setRegistersDict({"PMT_VThreshold": self.ui.spinBox_PMT_Threshold.value(),
-    #                            "PMT_VThreshold_Min": self.ui.spinBox_PMT_Threshold_Min.value(),
-    #                            "PMT_VThreshold_Max": self.ui.spinBox_PMT_Threshold_Max.value()})
-
-    # @Slot()
-    # def cfg_file_clicked(self):
-    #     debug("cfg_file_clicked()")
-    #
-    #
-    #     file_cfg = QFileDialog.getOpenFileName(self, caption="Save Configuration",
-    #                                            filter="Config File (*.cfg)",
-    #                                            dir=self.ui.lineEdit_configurationfile.text())[0]
-    #
-    #     current_folder = QDir.fromNativeSeparators(os.getcwd()) + "/"
-    #     if file_cfg != "":
-    #         debug(file_cfg)
-    #         debug(current_folder)
-    #         file_cfg_nicer = file_cfg.replace(current_folder, "")
-    #         self.ui.lineEdit_configurationfile.setText(file_cfg_nicer)
-    #
-    #     self.ask_to_save_cfg_as_permanent(file_cfg_nicer)
-
     def ask_to_save_cfg_as_permanent(self, file_cfg_nicer):
-        """
-        Message box to ask if the configuration file should be saved as permanent
-        """
-        msgBox = QMessageBox()
-        msgBox.setText("The file " + file_cfg_nicer + " was selected")
-        msgBox.setInformativeText(
-            "Do you want to save as PERMANENT default configuration?"
-        )
-        msgBox.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-        msgBox.setDefaultButton(QMessageBox.No)
-        msgBox.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowTitleHint)
-        ret = msgBox.exec_()
-
-        if ret == QMessageBox.Yes:
-            self.setNewDefaultCfg(file_cfg_nicer)
-            self.ui.lineEdit_configurationfile.setText(file_cfg_nicer)
-        if ret == QMessageBox.No:
-            logger.debug("No")
+        with configuration_form(self) as workflow:
+            return workflow.ask_to_save_cfg_as_permanent(file_cfg_nicer)
     @Slot()
     @trace_action
     def bitfile_changed(self):
@@ -2487,44 +1808,12 @@ class MainWindow(QMainWindow):
             self.ui.lineEdit_fpga2bitfile.setText(file_bit_nicer)
 
     def checkDefaultCfg(self, default_name=None):
-        """
-        Check if the default configuration file exists
-        """
-        if default_name is None:
-            return str(ensure_user_configuration())
-        if os.path.exists(default_name):
-            with open(default_name, "r") as f:
-                a = f.read().splitlines()
-                logger.debug("%s %s", "current_system opened:", a[1])
-                return a[1]
-        else:
-            file = self.setNewDefaultCfg(str(resource_path("cfg/default.cfg")), default_name)
-            logger.debug("'current_system' file not found")
-            return file
-        raise RuntimeError("Error in checkDefaultCfg")
+        with configuration_form(self) as workflow:
+            return workflow.checkDefaultCfg(default_name)
 
     def setNewDefaultCfg(self, default_cfg, default_name=None):
-        """
-        Set a new default configuration file
-        """
-        if default_name is None:
-            write_default_pointer(resolve_legacy_path(default_cfg))
-            return default_cfg
-        with open(default_name, "w") as f:
-            f.write(
-                "\n".join(
-                    [
-                        "# the line below provides the default configuration file",
-                        default_cfg,
-                    ]
-                )
-            )
-            logger.debug("A new '"
-                + default_name
-                + "' generated in which '"
-                + default_cfg
-                + "' is selected.")
-        return default_cfg
+        with configuration_form(self) as workflow:
+            return workflow.setNewDefaultCfg(default_cfg, default_name)
 
     @Slot()
     @trace_action
@@ -2545,358 +1834,63 @@ class MainWindow(QMainWindow):
         )
 
     def getGUI_data(self):
-        """
-        Get the GUI data and return it as a dictionary
-        """
-        configuration = {}
-        for n, (name, (caption, mtype, ref_obj, visible)) in enumerate(
-                self.configuration_helper.items()
-        ):
-            if name.startswith("flare_") and not getattr(getattr(self, "flare", None), "selected", False):
-                continue
-            try:
-                if name == "plugins":
-                    configuration[name] = self._get_plugins_configuration_section()
-                elif name == "detector_model":
-                    configuration[name] = self._current_detector_model()
-                elif name in ("offset_x", "offset_y", "offset_z"):
-                    axis = {"offset_x": 0, "offset_y": 1, "offset_z": 2}[name]
-                    configuration[name] = self._offset_volts()[axis]
-                else:
-                    if (mtype is int) or (mtype is float):
-                        configuration[name] = (mtype(ref_obj.currentText()) if isinstance(ref_obj, QComboBox)
-                                               else ref_obj.value())
-                    elif mtype is str:
-                        try:
-                            configuration[name] = ref_obj.currentText()
-                        except AttributeError:
-                            try:
-                                configuration[name] = ref_obj.text()
-                            except AttributeError:
-                                try:
-                                    configuration[name] = ref_obj.toPlainText()
-                                except AttributeError:
-                                    logger.debug('Configuration widget has no supported text accessor', exc_info=True)
-                                    logger.debug("%s %s %s", "Wrong methods to read str", n, (name, (caption, mtype, ref_obj, visible)))
-                    elif mtype is bool:
-                        configuration[name] = ref_obj.isChecked()
-
-            except Exception as e:
-                logger.debug("ERROR getGUI_data")
-                logger.debug("%s %s", n, (name, (caption, mtype, ref_obj, visible)))
-                logger.debug(repr(e))
-
-        return configuration
+        with configuration_form(self) as workflow:
+            return workflow.getGUI_data()
 
     def _default_plugin_config_path(self, plugin_name):
-        return str(writable_config_path("cfg/plugins_cfg/%s.cfg" % plugin_name))
+        with configuration_form(self) as workflow:
+            return workflow._default_plugin_config_path(plugin_name)
 
     def _get_plugins_configuration_section(self):
-        """
-        Return the lightweight plugin section stored in the main .cfg file.
-        """
-        return {
-            "autoload": list(self.plugin_autoload),
-            "configs": dict(self.plugin_configuration_files),
-        }
+        with configuration_form(self) as workflow:
+            return workflow._get_plugins_configuration_section()
 
     def _normalize_plugin_names(self, plugin_names):
-        normalized = []
-        for item in plugin_names:
-            plugin_name = None
-            if isinstance(item, str):
-                plugin_name = item
-            elif isinstance(item, dict):
-                if item.get("enabled", True) is False:
-                    continue
-                plugin_name = item.get("name") or item.get("plugin")
-                config_file = item.get("config") or item.get("cfg")
-                if plugin_name and config_file:
-                    self.plugin_configuration_files[plugin_name] = config_file
-
-            if plugin_name and plugin_name not in normalized:
-                normalized.append(plugin_name)
-        return normalized
+        with configuration_form(self) as workflow:
+            return workflow._normalize_plugin_names(plugin_names)
 
     def _resolve_plugin_config_path(self, config_file, base_cfg_file="", for_write=False):
-        path = Path(str(config_file))
-        if path.is_absolute():
-            return path
-        if for_write:
-            if path.parts and path.parts[0].lower() == "cfg":
-                return writable_config_path(path)
-            if base_cfg_file:
-                return Path(base_cfg_file).resolve().parent / path
-            return writable_config_path(path)
-        return resolve_legacy_path(path, base_file=base_cfg_file or None)
+        with configuration_form(self) as workflow:
+            return workflow._resolve_plugin_config_path(config_file, base_cfg_file, for_write)
 
     def _load_plugin_config_file(self, plugin_name, config_file, base_cfg_file=""):
-        path = self._resolve_plugin_config_path(config_file, base_cfg_file)
-        try:
-            with open(path, "r") as file:
-                payload = json.loads(file.read().replace(", \n", ","))
-        except FileNotFoundError:
-            logger.debug("%s %s %s", "Plugin configuration file not found", plugin_name, str(path))
-            return
-        except Exception as error:
-            logger.debug("%s %s %s %s", "Unable to load plugin configuration", plugin_name, str(path), repr(error))
-            return
-
-        if isinstance(payload, dict) and isinstance(payload.get(plugin_name), dict):
-            payload = payload[plugin_name]
-
-        if isinstance(payload, dict):
-            self.plugin_configuration[plugin_name] = payload
-            if plugin_name == "pispad23_timetagging":
-                self._apply_pispad23_timetagging_configuration(payload)
-            logger.debug("%s %s %s", "Loaded plugin configuration", plugin_name, str(path))
+        with configuration_form(self) as workflow:
+            return workflow._load_plugin_config_file(plugin_name, config_file, base_cfg_file)
 
     def _pispad23_timetagging_bindings(self):
-        return {
-            "pispad23ttm_enabled": (bool, self.ui.checkBox_pispad23ttmActivate),
-            "pispad23_channels": (int, self.ui.spinBox_pispad23_channels),
-            "pispad23_external_frame": (bool, self.ui.checkBox_pispad23_external_frame),
-            "pispad23_intensity_dwell_us": (float, self.ui.doubleSpinBox_pispad23_intensity_dwell),
-            "pispad23ttm_folder": (str, self.ui.lineEdit_pispad23ttm_folder),
-            "pispad23ttm_format": (str, self.ui.comboBox_pispad23ttm_format),
-            "pispad23_verbosity": (str, self.ui.comboBox_pispad23_verbosity),
-            "pispad23ttm_address": (str, self.ui.lineEdit_pispad23ttm_address),
-            "pispad23ttm_uimg_buffer": (int, self.ui.spinBox_pispad23ttm_uimg_buffer),
-            "pispad23ttm_uimg_batch": (int, self.ui.spinBox_pispad23ttm_uimg_batch),
-            "pispad23ttm_margin": (float, self.ui.doubleSpinBox_pispad23ttm_margin),
-            "pispad23ttm_preview_margin": (float, self.ui.doubleSpinBox_pispad23ttm_preview_margin),
-            "pispad23ttm_settle": (float, self.ui.doubleSpinBox_pispad23ttm_settle),
-            "pispad23ttm_timeout": (float, self.ui.doubleSpinBox_pispad23ttm_timeout),
-            "no_mcs_save_with_ttm": (bool, self.ui.checkBox_noMcsSaveWithTtm),
-        }
+        with configuration_form(self) as workflow:
+            return workflow._pispad23_timetagging_bindings()
 
     def _apply_pispad23_timetagging_configuration(self, configuration):
-        bindings = self._pispad23_timetagging_bindings()
-        for name, value in configuration.items():
-            if name not in bindings:
-                continue
-            kind, widget = bindings[name]
-            if kind in (int, float):
-                widget.setValue(value)
-            elif kind is bool:
-                widget.setChecked(value)
-            elif hasattr(widget, "setCurrentText"):
-                widget.setCurrentText(value)
-            else:
-                widget.setText(value)
+        with configuration_form(self) as workflow:
+            return workflow._apply_pispad23_timetagging_configuration(configuration)
 
     def _get_pispad23_timetagging_configuration(self):
-        configuration = {}
-        for name, (kind, widget) in self._pispad23_timetagging_bindings().items():
-            if kind in (int, float):
-                configuration[name] = widget.value()
-            elif kind is bool:
-                configuration[name] = widget.isChecked()
-            elif hasattr(widget, "currentText"):
-                configuration[name] = widget.currentText()
-            else:
-                configuration[name] = widget.text()
-        return configuration
+        with configuration_form(self) as workflow:
+            return workflow._get_pispad23_timetagging_configuration()
 
     def _save_plugin_configuration_files(self, plugin_names=None):
-        if plugin_names is None:
-            plugin_names = list(self.plugin_configuration_files)
-        elif isinstance(plugin_names, str):
-            plugin_names = [plugin_names]
-
-        if "pispad23_timetagging" in plugin_names:
-            self.plugin_configuration["pispad23_timetagging"] = (
-                self._get_pispad23_timetagging_configuration()
-            )
-
-        for plugin_name in plugin_names:
-            config_file = self.plugin_configuration_files.get(
-                plugin_name,
-                self._default_plugin_config_path(plugin_name),
-            )
-            self.plugin_configuration_files[plugin_name] = config_file
-            if plugin_name not in self.plugin_configuration:
-                continue
-
-            path = self._resolve_plugin_config_path(config_file, for_write=True)
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                text = json.dumps(
-                    self.plugin_configuration[plugin_name],
-                    cls=NumpyJSONEncoder,
-                )
-                with open(path, "w") as file:
-                    file.write(text.replace(",", ",\n"))
-                logger.debug("%s %s %s", "Saved plugin configuration", plugin_name, str(path))
-            except Exception as error:
-                logger.debug("%s %s %s %s", "Unable to save plugin configuration", plugin_name, str(path), repr(error))
+        with configuration_form(self) as workflow:
+            return workflow._save_plugin_configuration_files(plugin_names)
 
     def _apply_plugins_configuration_section(self, plugins_section, base_cfg_file=""):
-        if not isinstance(plugins_section, dict):
-            return
-
-        metadata_keys = {
-            "autoload",
-            "startup",
-            "startup_plugins",
-            "open_at_startup",
-            "configs",
-            "configuration_files",
-            "configurations",
-        }
-        has_metadata = any(key in plugins_section for key in metadata_keys)
-
-        if not has_metadata:
-            self.plugin_configuration.update(plugins_section)
-            for plugin_name in plugins_section:
-                self.plugin_configuration_files.setdefault(
-                    plugin_name,
-                    self._default_plugin_config_path(plugin_name),
-                )
-            return
-
-        for key in ("configs", "configuration_files", "configurations"):
-            configs = plugins_section.get(key, {})
-            if not isinstance(configs, dict):
-                continue
-            for plugin_name, config_file in configs.items():
-                if isinstance(config_file, dict):
-                    config_file = config_file.get("file") or config_file.get("path")
-                if config_file:
-                    self.plugin_configuration_files[plugin_name] = config_file
-
-        for key in ("autoload", "startup", "startup_plugins", "open_at_startup"):
-            if key in plugins_section:
-                self.plugin_autoload = self._normalize_plugin_names(
-                    plugins_section.get(key, [])
-                )
-                break
-
-        embedded_config = plugins_section.get("configuration", {})
-        if isinstance(embedded_config, dict):
-            self.plugin_configuration.update(embedded_config)
-
-        for plugin_name, config_file in self.plugin_configuration_files.items():
-            self._load_plugin_config_file(plugin_name, config_file, base_cfg_file)
+        with configuration_form(self) as workflow:
+            return workflow._apply_plugins_configuration_section(plugins_section, base_cfg_file)
 
     def _load_startup_plugins(self):
-        for plugin_name in self.plugin_autoload:
-            try:
-                self.plugin_manager.load_once(plugin_name)
-            except Exception as error:
-                logger.debug("%s %s %s", "Unable to autoload plugin", plugin_name, repr(error))
+        with configuration_form(self) as workflow:
+            return workflow._load_startup_plugins()
 
     def SavePluginConfiguration(self, plugin_names=None):
-        if plugin_names is None:
-            plugin_names = list(self.plugin_configuration_files)
-        elif isinstance(plugin_names, str):
-            plugin_names = [plugin_names]
-
-        if len(plugin_names) == 0:
-            QMessageBox.warning(self, "Save Plugin Configuration", "No plugin selected.")
-            return
-
-        self._save_plugin_configuration_files(plugin_names)
-        self.ui.statusBar.showMessage("Plugin configuration saved.", 5000)
+        with configuration_form(self) as workflow:
+            return workflow.SavePluginConfiguration(plugin_names)
 
     def setGUI_data(self, configuration=None):
-        """
-        Set the GUI data from a dictionary (it can be also a partial configuration)
-        """
-        flare = getattr(self, "flare", None)
-        if flare is not None and flare.selected is True and (
-                (flare.run_job is not None and flare.run_job.isRunning()) or flare._repeat.isActive()):
-            raise RuntimeError("Stop the Flare acquisition before loading configuration")
-        trigger = getattr(self, "software_trigger", None)
-        if trigger is not None and trigger.active:
-            raise RuntimeError("Stop the armed acquisition before changing its configuration.")
-        configuration = {} if configuration is None else dict(configuration)
-        for old, new in (("tag_clock_invert", "tag_x_clock_invert"),
-                         ("tag_exclude_last_for_x", "tag_exclude_last_y_for_x")):
-            if old in configuration:
-                configuration.setdefault(new, configuration.pop(old))
-        # These controls were removed from the rewritten MCSV2_1 firmware.
-        configuration.pop("tag_yz_xor_x", None)
-        configuration.pop("tag_yz_xor_x_invert", None)
-        # Migrate the former Y/Z raw-duration GUI fields into explicit modes.
-        for axis in ("y", "z"):
-            legacy = configuration.pop(f"tag_{axis}_clock_duration_cycles", None)
-            if legacy is not None:
-                configuration.setdefault(f"tag_{axis}_clock_fixed_cycles", legacy)
-                configuration.setdefault(
-                    f"tag_{axis}_clock_mode", "Follow X" if legacy == 0 else "Fixed cycles"
-                )
-        if configuration.get("sw_trigger_enable"):
-            configuration["slave_mode_enable"] = False
-        # PI-Timetagging settings moved to plugins_cfg. Keep accepting old
-        # top-level settings and let them override the external defaults.
-        legacy_pispad23_timetagging = {
-            name: configuration.pop(name)
-            for name in PISPAD23_TIMETAGGING_CONFIGURATION_KEYS
-            if name in configuration
-        }
-        # Migrate the former intensity endpoint into the shared PI settings.
-        host = configuration.pop("pispad23_ip_addr", None)
-        port = configuration.pop("pispad23_port", None)
-        if host is not None:
-            model = configuration.get("detector_model") or self._current_detector_model()
-            if detector_uses_pispad23_pipeline(model):
-                legacy_pispad23_timetagging.setdefault("pispad23ttm_address", f"{host}:{port or 9997}")
-        for obsolete in ("pispad23ttm_backend", "pispad23ttm_h5_executable",
-                         "pispad23ttm_raw_executable", "pispad23ttm_stream_port"):
-            configuration.pop(obsolete, None)
-        # FPGA connection is live hardware state, not a saved GUI preference.
-        configuration.pop("load_firmware_once", None)
-        configuration.pop("keep_fpga_connected", None)
-
-
-        for name in configuration:
-            try:
-                caption, mtype, ref_obj, visible = self.configuration_helper[name]
-                if name == "plugins":
-                    self._apply_plugins_configuration_section(
-                        configuration[name],
-                        self._loading_configuration_file,
-                    )
-                    logger.debug("%s %s %s", "PLUGINS CONFIGURATION", type(configuration[name]), configuration[name])
-                    logger.debug("%s %s %s", "PLUGINS CONFIGURATION", type(self.plugin_configuration), self.plugin_configuration)
-
-                elif name == "detector_model":
-                    self._set_detector_model_combo(configuration[name])
-
-                elif name in ("offset_x", "offset_y", "offset_z"):
-                    # Legacy voltage offsets are derived from the authoritative
-                    # offsets in um and the calibration factors.
-                    continue
-
-                else:
-                    if (mtype is int) or (mtype is float):
-                        if isinstance(ref_obj, QComboBox):
-                            ref_obj.setCurrentText(str(configuration[name]))
-                        else:
-                            ref_obj.setValue(configuration[name])
-                    elif mtype is str:
-                        try:
-                            ref_obj.setCurrentText(configuration[name])
-                        except AttributeError:
-                            ref_obj.setText(configuration[name])
-                    elif mtype is bool:
-                        ref_obj.setChecked(configuration[name])
-
-            except Exception as e:
-                logger.debug("ERROR setGUI_data")
-                logger.debug("%s %s", name, (caption, mtype, ref_obj, visible))
-                logger.debug(repr(e))
-        if legacy_pispad23_timetagging:
-            self._apply_pispad23_timetagging_configuration(legacy_pispad23_timetagging)
-        self.plugin_signals.signal.emit("configurationLoaded")
+        with configuration_form(self) as workflow:
+            return workflow.setGUI_data(configuration)
         #
         # self.positionSettingsChanged()
         # self.axesRangeChanged()
-
-    # @Slot()
-    # def testevent(self, ev):
-    #     debug("testevent", ev)
 
     @Slot()
     @trace_action
@@ -3178,7 +2172,7 @@ class MainWindow(QMainWindow):
         if trigger is not None and trigger.active:
             trigger.before_stop()
         self._waiting_for_pispad23 = False
-        if hasattr(self, "pispad23_timetagging"):
+        if getattr(self, "pispad23_timetagging", None) is not None:
             self.pispad23_timetagging.close()
 
         logger.debug("=======================")
@@ -3304,6 +2298,13 @@ class MainWindow(QMainWindow):
         flare = getattr(self, "flare", None)
         if flare is not None and flare.selected is True:
             return flare.diagnostic("connect")
+        selector = getattr(self.ui, "scan_selector", None)
+        route = getattr(selector, "route", None)
+        external_ni = isinstance(route, ScanRouting) and route.ni_pixel
+        if external_ni and not selector.ni_isolated.isChecked():
+            raise ValueError("Disconnect the NI detector motion outputs and confirm under Config / FPGA.")
+        if external_ni and self.mcs_manager.is_connected and self.mcs_manager.bitfile2:
+            raise ValueError("Disconnect the existing two-board NI session before connecting the detector.")
         logger.debug("ConnectFPGA")
 
         primary_bitfile = self.bitfile_check(self.ui.lineEdit_fpgabitfile.text())
@@ -3311,8 +2312,8 @@ class MainWindow(QMainWindow):
         self.mcs_manager.set_bit_file(primary_bitfile)
         self.mcs_manager.set_ni_addr(self.ui.lineEdit_ni_addr.text())
 
-        self.mcs_manager.set_bit_file_second_fpga(self.ui.lineEdit_fpga2bitfile.text())
-        self.mcs_manager.set_ni_addr_second_fpga(self.ui.lineEdit_ni2addr.text())
+        self.mcs_manager.set_bit_file_second_fpga("" if external_ni else self.ui.lineEdit_fpga2bitfile.text())
+        self.mcs_manager.set_ni_addr_second_fpga("" if external_ni else self.ui.lineEdit_ni2addr.text())
 
         self.mcs_manager.set_timeout_fifos(
             self.ui.spinBox_fifo_timeout.value() * 1000
@@ -3472,70 +2473,6 @@ class MainWindow(QMainWindow):
         else:
             self.plotPreviewImage(self.currentImage)
         self.AutoRange_im_widget()
-
-    # def roi_panoramaModified(self, event):
-    #     debug(event.pos().x(), event.pos().y(), event.size().x(), event.size().y())
-    #     if not self.rect_roi_panorama_modified_lock:
-    #         try:
-    #             # print(event.pos().x(), event.pos().y(), event.size().x(), event.size().y())
-    #
-    #             xr = self.rect_roi_panorama.size().x()
-    #             yr = self.rect_roi_panorama.size().y()
-    #             xoff = self.rect_roi_panorama.pos().x()
-    #             yoff = self.rect_roi_panorama.pos().y()
-    #
-    #             self.lock_range_changing = True
-    #
-    #             self.ui.spinBox_range_x.setValue(xr)
-    #             self.ui.spinBox_range_y.setValue(yr)
-    #
-    #             self.ui.spinBox_off_x_um.setValue(xoff)
-    #             self.ui.spinBox_off_y_um.setValue(yoff)
-    #
-    #             self.currentImage_pos = np.asarray(
-    #                 (
-    #                     xoff + max(xr - yr, 0) / 2,
-    #                     yoff + max(yr - xr, 0) / 2,
-    #                     self.ui.spinBox_off_z_um.value(),
-    #                 )
-    #             )
-    #
-    #             self.currentImage_size = np.asarray(
-    #                 (min(xr, yr), min(xr, yr), self.ui.spinBox_range_z.value())
-    #             )
-    #
-    #             self.currentImage_pixels = np.asarray(
-    #                 (
-    #                     self.ui.spinBox_nx.value(),
-    #                     self.ui.spinBox_ny.value(),
-    #                     self.ui.spinBox_nframe.value(),
-    #                 )
-    #             )
-    #
-    #             self.rect_roi_panorama_modified_lock = True
-    #
-    #             # v = self.im_panorama_widget.getView()
-    #             # yR = v.getAxis("left").range
-    #             # xR = v.getAxis("bottom").range
-    #             # ratio = abs((yR[0] - yR[1]) / (xR[0] - xR[1]))
-    #             # v.getAxis("left").setRange()
-    #             # v.getAxis("bottom").setRange()
-    #             self.im_widget.view.setRange(
-    #                 xRange=[xr, xr + xoff], yRange=[yr, yr + yoff]
-    #             )
-    #
-    #             self.plotPreviewImage()
-    #
-    #             self.AutoRange_im_widget()
-    #
-    #             self.rect_roi_panorama_modified_lock = False
-    #             self.lock_range_changing = False
-    #         except Exception as exc:
-    #             self.rect_roi_panorama_modified_lock = False
-    #             debug(exc)
-    #
-    #     else:
-    #         debug("self.rect_roi_panorama_modified_lock")
 
     @Slot()
     @trace_action
@@ -3849,102 +2786,29 @@ class MainWindow(QMainWindow):
         else:
             logger.debug("not ready self.mcs_manager.shared_arrays_ready")
 
-    # def dragEnterEvent(self, event):
-    #     debug(event)
-    #     if event.mimeData().hasUrls:
-    #         event.accept()
-    #     else:
-    #         event.ignore()
-
-    # def dragMoveEvent(self, event):
-    #     debug(event)
-    #     if event.mimeData().hasUrls:
-    #         event.setDropAction(Qt.CopyAction)
-    #         event.accept()
-    #     else:
-    #         event.ignore()
-
-    # def dropEvent(self, event):
-    #     if event.mimeData().hasUrls:
-    #         event.setDropAction(Qt.CopyAction)
-    #         event.accept()
-    #         links = []
-    #         for url in event.mimeData().urls():
-    #             debug(url.toLocalFile())
-    #             self.loadFile(url.toLocalFile())
-    #     else:
-    #         event.ignore()
-
-    # def loadFile(self, file_name):
-    #     self.activeFile = True
-    #     hf = h5py.File(file_name, "r")
-    #
-    #     debug(hf)
-    #
-    #     if "default" in hf.attrs:
-    #         debug("h5.attrs default", hf.attrs["default"])
-    #     else:
-    #         debug("h5.attrs default NOT FOUND")
-    #
-    #     if "data_format_version" in hf.attrs:
-    #         debug("h5.attrs data_format_version", hf.attrs["data_format_version"])
-    #     else:
-    #         debug("h5.attrs data_format_version NOT FOUND")
-    #
-    #     self.currentImage = np.asarray(hf["data"])
-    #     debug(self.currentImage.shape)
-    #
-    #     if 'configuration' in hf.attrs:
-    #         for i in hf['configuration'].attrs:
-    #             debug(i, hf['configuration'].attrs[i])
-    #             self.configurationFPGA_dict.update({i: hf['configuration'].attrs[i]})
-    #     else:
-    #         debug("h5.attrs configuration NOT FOUND")
-    #
-    #     self.plotCurrentImage()
-    #
-    #     data_finger_print = self.currentImage.sum(axis=(0, 1, 2, 3, 4)).reshape(5, 5)
-    #
-    #     self.draw_fingerprint(data_finger_print)
-    #
-    #     self.ui.pushButton_napari.setEnabled(True)
     @Slot()
     def radioButton_ttm_type_ttm_toggle(self):
-        self.ui.radioButton_ttm_type_uttm.setChecked(
-            not self.ui.radioButton_ttm_type_ttm.isChecked()
-        )
+        with remote_controls(self) as workflow:
+            return workflow.radioButton_ttm_type_ttm_toggle()
 
     @Slot()
     def radioButton_ttm_type_uttm_toggle(self):
-        self.ui.radioButton_ttm_type_ttm.setChecked(
-            not self.ui.radioButton_ttm_type_uttm.isChecked()
-        )
+        with remote_controls(self) as workflow:
+            return workflow.radioButton_ttm_type_uttm_toggle()
 
 
 
     @Slot()
     @trace_action
     def radio_ttm_local(self):
-        """
-        activate or disactivate the checkbox TTM in local mode
-        """
-        self.ui.radioButton_ttm_remote.setChecked(
-            not self.ui.radioButton_ttm_local.isChecked()
-        )
-        self.ui.lineEdit_ttm_filename.setEnabled(True)
-        self.ui.toolButton_ttm_filename.setEnabled(True)
+        with remote_controls(self) as workflow:
+            return workflow.radio_ttm_local()
 
     @Slot()
     @trace_action
     def radio_ttm_remote(self):
-        """
-        activate or disactivate the checkbox TTM in remote mode
-        """
-        self.ui.radioButton_ttm_local.setChecked(
-            not self.ui.radioButton_ttm_remote.isChecked()
-        )
-        self.ui.lineEdit_ttm_filename.setEnabled(False)
-        self.ui.toolButton_ttm_filename.setEnabled(False)
+        with remote_controls(self) as workflow:
+            return workflow.radio_ttm_remote()
 
     @Slot()
     @trace_action
@@ -3963,11 +2827,6 @@ class MainWindow(QMainWindow):
         """
         self.autoscale_fingerprint = self.ui.checkBox_autoscale_fingerprint.isChecked()
         logger.debug("%s %s", "selectedAutoscaleFingerprint", self.autoscale_fingerprint)
-
-    # @Slot()
-    # def selectedCumulativeFingerprint(self):
-    #     self.cumulative_fingerprint = self.ui.checkBox_cumulative_fingerprint.isChecked()
-    #     print("selectedCumulativeFingerprint", self.cumulative_fingerprint)
 
     @Slot()
     @trace_action
@@ -5053,8 +3912,8 @@ class MainWindow(QMainWindow):
         if not hasattr(self.ui, "textEdit_pispad23_greeting_raw"):
             return
         try:
-            raw_greeting = self.mcs_manager.shared_dict.get("pispad23_greeting_raw", "")
-            decoded_greeting = self.mcs_manager.shared_dict.get(
+            raw_greeting = self.mcs_manager.startup_settings.get("pispad23_greeting_raw", "")
+            decoded_greeting = self.mcs_manager.startup_settings.get(
                 "pispad23_greeting_decoded",
                 "",
             )
@@ -5137,393 +3996,8 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def timerPreviewImg_tick(self):
-        """
-        timer tick event for the preview image
-        continuosly update the preview image
-        """
-        # This method runs frequently, so extra copies or full redraws here
-        # directly affect UI responsiveness during acquisition.
-        if not self.timerPreviewImg_tick_mutex.tryLock():
-            logger.debug("self.timerPreviewImg_tick_lock called but busy")
-            return
-
-        if self._current_detector_model() == DETECTOR_DISABLED:
-            self.ui.label_tot_num_dat_point_val.setText("Detector disabled")
-            self.ui.label_ETA.setText("--")
-            self.timerPreviewImg_tick_mutex.unlock()
-            return
-
-        if detector_uses_pispad23(self._current_detector_model()):
-            # Snapshots arrive asynchronously; no detector FIFO exists in TS mode.
-            if detector_uses_pispad23(self._current_detector_model()):
-                self._plot_pispad23_microimage()
-            self.timerPreviewImg_tick_mutex.unlock()
-            return
-
-        time_res = self.ui.spinBox_timeresolution.value()
-        time_bin = self.ui.spinBox_time_bin_per_px.value()
-        frames = self.ui.spinBox_nframe.value()
-        repetition = self.ui.spinBox_nrepetition.value()
-
-        fifo_activated = []
-        if self.ui.checkBox_fifo_analog.isChecked():
-            fifo_name = "stream_out_aux"
-            fifo_activated.append(fifo_name)
-        if self.ui.checkBox_fifo_digital.isChecked():
-            fifo_name = "stream_out_main"
-            fifo_activated.append(fifo_name)
-        if not (self.ui.checkBox_fifo_analog.isChecked() or self.ui.checkBox_fifo_digital.isChecked()):
-            logger.debug("Bug: No FIFO Selected")
-
-        #fifo_name is the "priority" fifo when two are activated
-        
-        fifo_elements = { fifo : self.mcs_manager.getCurrentAcquistionElement(fifo) for fifo in fifo_activated}
-        expected_fifo_elements = { fifo : self.mcs_manager.getExpectedFifoElements(fifo) for fifo in fifo_activated}
-        expected_fifo_elements_per_frame = { fifo : self.mcs_manager.getExpectedFifoElementsPerFrame(fifo) for fifo in fifo_activated}
-        current_preview_element = { fifo : self.mcs_manager.getCurrentPreviewElement(fifo) for fifo in fifo_activated}
-        number_of_threads_h5 = self.mcs_manager.get_number_of_threads_h5()
-
-        data_point_str = ""
-
-        for fifo in fifo_activated:
-            data_point_str = data_point_str + fifo + " %d %% (%d / %d)\n" % (
-                100 * fifo_elements[fifo] / expected_fifo_elements[fifo],
-                fifo_elements[fifo],
-                expected_fifo_elements[fifo],
-            )
-
-        self.ui.label_tot_num_dat_point_val.setText(data_point_str.rstrip())
-        self.update_acquisition_eta(fifo_elements, expected_fifo_elements)
-
-        self.ui.progressBar_repetition.setMaximum(100.0)
-
-        if self.raw_stream_mode:
-            label_frame = ""
-            label_repetition = ""
-            for fifo in fifo_activated:
-                label_frame += "%d " % self.mcs_manager.get_current_z(fifo)
-                label_repetition += "%d " % self.mcs_manager.get_current_rep(fifo)
-
-            self.ui.label_current_time_val.setText("RAW")
-            self.ui.label_current_frame_val.setText(label_frame)
-            self.ui.label_current_repetition_val.setText(label_repetition)
-
-            if expected_fifo_elements[fifo_name] != 0:
-                self.ui.progressBar_repetition.setValue(
-                    100.0 * fifo_elements[fifo_name] / expected_fifo_elements[fifo_name]
-                )
-            else:
-                self.ui.progressBar_repetition.setValue(0)
-
-            if fifo_elements[fifo_name] != 0:
-                self.ui.progressBar_frame.setMaximum(100.0)
-            else:
-                self.ui.progressBar_frame.setMaximum(0)
-            self.ui.progressBar_frame.setValue(
-                100.0
-                * (fifo_elements[fifo_name] % expected_fifo_elements_per_frame[fifo_name])
-                / expected_fifo_elements_per_frame[fifo_name]
-            )
-
-            if self.mcs_manager.acquisition_is_almost_done():
-                self.ui.pushButton_stop.setEnabled(self.pispad23_timetagging.active)
-                self.ui.pushButton_acquisitionStart.setEnabled(False)
-
-            if self.mcs_manager.acquisition_is_done() and self._software_trigger_can_finalize():
-                self.my_tick_counter += self.timerPreviewImg.interval()
-                self.mcs_manager.acquisition_done_reset()
-                self.finalizeAcquisition()
-
-            fifo1, fifo2 = self.mcs_manager.get_stream_status()
-            self.ui.progressBar_fifo_digital.setValue(fifo1)
-            self.ui.progressBar_fifo_analog.setValue(fifo2)
-            self.ui.progressBar_saving.setValue(0)
-            self.ui.label_preview_delay.setText("RAW")
-
-            try:
-                self.ui.label_fifo_last_pkt_size.setText(
-                    "%d" % self.mcs_manager.shared_dict["last_packet_size"]
-                )
-            except (AttributeError, KeyError, TypeError, OSError, EOFError):
-                logger.debug('RAW last packet size is unavailable', exc_info=True)
-
-            try:
-                self.ui.label_last_preprocessed_size.setText(
-                    "%d" % self.mcs_manager.last_preprocessed_len["stream_out_aux"].value
-                )
-            except (AttributeError, KeyError, OSError, EOFError):
-                logger.debug('RAW auxiliary preprocessor size is unavailable', exc_info=True)
-
-            try:
-                self.ui.label_last_preprocessed_size.setText(
-                    "%d" % self.mcs_manager.last_preprocessed_len["stream_out_main"].value
-                )
-            except (AttributeError, KeyError, OSError, EOFError):
-                logger.debug('RAW main preprocessor size is unavailable', exc_info=True)
-
-            self.timerPreviewImg_tick_mutex.unlock()
-            return
-
-        current_time = {}
-        current_frame = {}
-        current_rep = {}
-
-        label_time = ""
-        label_frame = ""
-        label_repetition = ""
-
-        for fifo in fifo_activated:
-            current_time[fifo] = current_preview_element[fifo] * (time_res * time_bin * 1e-6) / self.spad_channels
-            current_frame[fifo] = self.mcs_manager.get_current_z(fifo)
-            current_rep[fifo] = self.mcs_manager.get_current_rep(fifo)
-            label_time += "%0.2f " % current_time[fifo]
-            label_frame += "%d " % current_frame[fifo]
-            label_repetition += "%d " % current_rep[fifo]
-
-
-        self.ui.label_current_time_val.setText(label_time)
-        self.ui.label_current_frame_val.setText(label_frame)
-        self.ui.label_current_repetition_val.setText(label_repetition)
-
-
-        if expected_fifo_elements[fifo_name] != 0:
-            self.ui.progressBar_repetition.setValue(
-                100.0 * fifo_elements[fifo_name] / expected_fifo_elements[fifo_name]
-            )
-        else:
-            self.ui.progressBar_repetition.setValue(0)
-
-        if fifo_elements[fifo_name] != 0:
-            self.ui.progressBar_frame.setMaximum(100.0)
-        else:
-            self.ui.progressBar_frame.setMaximum(0)
-        self.ui.progressBar_frame.setValue(
-            100.0
-            * (fifo_elements[fifo_name] % expected_fifo_elements_per_frame[fifo_name])
-            / expected_fifo_elements_per_frame[fifo_name]
-        )
-
-        corralation = self.mcs_manager.getAutocorrelation()
-        self.fcs_widget.plot(
-            corralation[0, :] * time_res * 1e-6,
-            corralation[1, :],
-            clear=True,
-            symbol="o",
-        )
-
-        clk_multiplier = self.ui.spinBox_clk_base_multiplier.value()
-
-        trace, trace_pos = self.mcs_manager.getTrace()
-        self.trace_widget.setLabel("bottom", "Time", "s")
-        trace_x = trace[0, :trace_pos]
-        trace_y = trace[1, :trace_pos]
-
-        if clk_multiplier > 1 and not self.dfd_enable:
-            size = trace_x.shape[0]
-            idx = np.arange(size)
-            trace_x_n = trace_x[:size//clk_multiplier]
-            trace_y_n = np.zeros(size//clk_multiplier)
-
-            #trace_x_n =
-            # np.add.at(
-            #     trace_x_n,
-            #     idx % clk_multiplier,
-            #     trace_x,
-            # )
-
-            np.add.at(
-                trace_y_n,
-                idx % (size//clk_multiplier),
-                trace_y,
-            )
-
-            trace_x = trace_x_n
-            trace_y = trace_y_n
-
-        if ( "Analog" in self.ui.comboBox_plot_channel.currentText() and not self.dfd_enable):
-            self.trace_widget.setLabel("left", "Mean", "V")
-            trace_bin = int(
-                self.ui.doubleSpinBox_binsize.value()
-                * 1e3
-                / (self.ui.spinBox_timeresolution.value())
-            )
-            coeff = 1.0 / (2 ** 27) / trace_bin
-        else:
-            self.trace_widget.setLabel("left", "Freq.", "Hz")
-            coeff = 1
-
-        if self.ui.checkBox_trace_autorange.isChecked():
-            self.trace_widget.plot(
-                trace_x, trace_y * coeff, clear=True
-            )
-        else:
-            self.trace_widget.plot(trace_x, trace_y, clear=True)
-
-        self.trace_dfd_widget.setVisible(self.dfd_enable)
-        if self.dfd_enable:
-            dfd_trace = self.mcs_manager.getDfdTrace()
-            self.renderDfdTrace(
-                dfd_trace[1], dfd_trace[2],
-                max(float(self.dfd_cycle_mhz), 1e-12) * 1e6 * max(clk_multiplier, 1), self.DFD_nbins,
-                peak_callback=lambda peak: self.mcs_manager.update_shared_dict({"dfd_peak_idx": peak}),
-            )
-        else:
-            self.latest_dfd_tau_fit_ns = None
-            self.mcs_manager.update_shared_dict({"dfd_peak_idx": -1})
-            self.trace_dfd_widget.clear()
-            self.trace_dfd_widget.setLabel("top", "DFD bin")
-
-        # numpy random.rand also much faster than list comprehension
-        # img = np.random.rand(512, 512)
-        # if self.previewEnabled:
-        self.plotPreviewImage()
-
-        if "stream_out_main" in fifo_activated:
-            # Wait for both acquisition and preview processing to reach the
-            # threshold so the correction never uses a stale displayed image.
-            first_frame_progress = min(
-                fifo_elements["stream_out_main"],
-                current_preview_element["stream_out_main"],
-            )
-            self._maybeAutoCorrectLifetimeAfterFirstFrameProgress(
-                first_frame_progress,
-                expected_fifo_elements_per_frame["stream_out_main"],
-            )
-
-        # result = self.calculateAutoCorrelation(self.getPreviewFlatData())
-        # self.fcs_widget.plot(result, clear=True)
-        time_res = self.ui.spinBox_timeresolution.value()
-        time_bin = self.ui.spinBox_time_bin_per_px.value()
-        data_finger_print = None
-
-        # if num == 0:    # cumulative
-        # elif num == 1:  # 10000 bins
-        # elif num == 2:  # fingerprint
-        if self.fingerprint_visualization == 0:
-            if ( fifo_elements[fifo_name] % expected_fifo_elements_per_frame[fifo_name] ) != 0:
-                data_finger_print = (
-                        self.mcs_manager.getFingerprintCumulative()
-                        / (
-                                (
-                                        (
-                                                fifo_elements[fifo_name]
-                                                % expected_fifo_elements_per_frame[fifo_name]
-                                        )
-                                        / 2
-                                )
-                                * time_res
-                                * time_bin
-                                * 1e-6
-                        )
-                )
-        elif self.fingerprint_visualization == 1:
-            data_finger_print = (
-                    self.mcs_manager.getFingerprintCumulativeLast10000()
-                    / (10000 * time_res * 1e-6)
-            )
-        elif self.fingerprint_visualization == 2:
-            data_finger_print = (
-                    self.mcs_manager.getFingerprintCumulativeLastFrame()
-                    / (expected_fifo_elements_per_frame[fifo_name] / 2 * time_res * 1e-6)
-            )
-
-        saturation_data = self.mcs_manager.getFingerprintSaturation()
-
-        if data_finger_print is not None:
-            data_finger_print = data_finger_print * self.fingerprint_mask
-
-            if self.ui.checkBox_correlationMatrix.isChecked():
-                self.microimage_analysis(data_finger_print)
-
-            self.draw_fingerprint(data_finger_print, saturation_data)
-
-        if self.mcs_manager.acquisition_is_almost_done():
-            logger.debug("%s %s", "self.mcs_manager.acquisition_is_almost_done()", number_of_threads_h5)
-            self.ui.pushButton_stop.setEnabled(self.pispad23_timetagging.active)
-            self.ui.pushButton_acquisitionStart.setEnabled(False)
-
-        if self.mcs_manager.acquisition_is_done() and self._software_trigger_can_finalize():
-            logger.debug("%s %s", "self.mcs_manager.acquisition_is_done()", self.mcs_manager.acquisition_is_done())
-            self.my_tick_counter += self.timerPreviewImg.interval()
-
-
-            for fifo in fifo_activated:
-                if (self.my_tick_counter > 5000) or (
-                        current_preview_element[fifo] >= expected_fifo_elements[fifo]
-                ):
-                    logger.debug("get_fifo_elements >= get_expected_fifo_elements and 1s passed")
-                    self.mcs_manager.acquisition_done_reset()
-                    self.finalizeAcquisition()
-
-        fifo1, fifo2 = self.mcs_manager.get_stream_status()
-
-        if fifo1 > 0.9 * self.ui.progressBar_fifo_digital.maximum():
-            self.ui.progressBar_fifo_digital.setMaximum(fifo1 * 1.2)
-
-        if fifo2 > 0.9 * self.ui.progressBar_fifo_analog.maximum():
-            self.ui.progressBar_fifo_analog.setMaximum(fifo2 * 1.2)
-
-        self.ui.progressBar_fifo_digital.setValue(fifo1)
-        self.ui.progressBar_fifo_analog.setValue(fifo2)
-
-        self.ui.label_preview_delay.setText(
-            "%0.3f"
-            % (
-                    fifo1
-                    * self.mcs_manager.shared_dict["last_packet_size"]
-                    * self.ui.spinBox_timeresolution.value()
-                    / 2e6
-            )
-        )
-
-        if number_of_threads_h5 > 0.9 * self.ui.progressBar_saving.maximum():
-            self.ui.progressBar_saving.setMaximum(number_of_threads_h5 * 1.2)
-        self.ui.progressBar_saving.setValue(number_of_threads_h5)
-
-        # self.ui.label_FIFOqueue.setText("Digital: %d\nAnalog: %d" % (, ))
-
-        if fifo1 > 300:
-            self.ui.progressBar_fifo_digital.setStyleSheet(
-                "border: 1px solid red; height: 8px;"
-            )
-            self.ui.label_preview_delay.setStyleSheet(
-                "border: 1px solid red; height: 8px; background: rgb(255,128,128);"
-            )
-        else:
-            self.ui.progressBar_fifo_digital.setStyleSheet("height: 8px;")
-            self.ui.label_preview_delay.setStyleSheet("height: 8px; background: None;")
-
-        if fifo2 > 300:
-            self.ui.progressBar_fifo_analog.setStyleSheet(
-                "border: 1px solid red; height: 8px;"
-            )
-        else:
-            self.ui.progressBar_fifo_analog.setStyleSheet("height: 8px;")
-
-        try:
-            self.ui.label_fifo_last_pkt_size.setText(
-                "%d" % self.mcs_manager.shared_dict["last_packet_size"]
-            )
-        except (AttributeError, KeyError, TypeError, OSError, EOFError):
-            logger.debug('Last packet size is unavailable', exc_info=True)
-
-        try:
-            self.ui.label_last_preprocessed_size.setText(
-                "%d"
-                % self.mcs_manager.last_preprocessed_len["stream_out_aux"].value
-            )
-        except (AttributeError, KeyError, OSError, EOFError):
-            logger.debug('Auxiliary preprocessor size is unavailable', exc_info=True)
-
-        try:
-            self.ui.label_last_preprocessed_size.setText(
-                "%d" % self.mcs_manager.last_preprocessed_len["stream_out_main"].value
-            )
-
-        except (AttributeError, KeyError, OSError, EOFError):
-            logger.debug('Main preprocessor size is unavailable', exc_info=True)
-
-        self.timerPreviewImg_tick_mutex.unlock()
+        with preview_presenter(self) as workflow:
+            return workflow.timerPreviewImg_tick()
 
     def draw_fingerprint(self, data_finger_print, saturation_data):
         """
@@ -5845,13 +4319,6 @@ Have fun!
         combo_str = self.ui.comboBox_preset.currentText()
         self.preset_dict[combo_str] = self.getGUI_data()
         logger.debug("preset %s saved" % combo_str)
-
-    # @Slot()
-    # def removeMarkerCmd(self):
-    #     if len(self.markers_list) == 0:
-    #         return
-    #     self.markers_list.pop(max(self.markers_list), None)
-    #     self.drawMarkers()
 
     @Slot()
     @trace_action
@@ -6494,93 +4961,8 @@ Have fun!
         return bool(self.colorLifetimeDeltaTauUseHistogramMean())
 
     def renderDfdTrace(self, trace_live, trace_sum, cycle_hz, nbins, peak_callback=None):
-        """Render either backend using the same histogram alignment and decay fit."""
-        self.trace_dfd_widget.setVisible(True)
-        peak_idx = int(np.argmax(trace_sum))
-        if peak_callback is not None:
-            peak_callback(peak_idx)
-        trace_dfd_x_bins = np.arange(nbins, dtype=float)
-        tcycle_s = 1.0 / float(cycle_hz)
-        trace_dfd_x_seconds = trace_dfd_x_bins / max(int(nbins), 1) * tcycle_s
-        axis_name = "DFD bin"
-        if self.ui.checkBox_trace_dfd_time_axis.isChecked():
-            trace_dfd_x = trace_dfd_x_seconds
-            axis_name = "Time"
-        else:
-            trace_dfd_x = trace_dfd_x_bins
-        bin_width_ns = tcycle_s * 1e9 / max(int(nbins), 1)
-        live_max = np.max(trace_live)
-        sum_max = np.max(trace_sum)
-
-        if live_max > 0 and sum_max > 0:
-            trace_live = (trace_live / live_max) * sum_max
-        elif live_max > 0 and sum_max <= 0:
-            trace_live = trace_live / live_max
-
-        if self.ui.checkBox_trace_dfd_align_peak.isChecked():
-            trace_live = np.roll(trace_live, -peak_idx)
-            trace_sum = np.roll(trace_sum, -peak_idx)
-            trace_dfd_x_plot = (
-                np.roll(
-                    np.mod(trace_dfd_x_seconds - trace_dfd_x_seconds[peak_idx], tcycle_s),
-                    -peak_idx,
-                )
-                if self.ui.checkBox_trace_dfd_time_axis.isChecked()
-                else np.roll(
-                    np.mod(
-                        trace_dfd_x_bins - trace_dfd_x_bins[peak_idx],
-                        float(max(int(nbins), 1)),
-                    ),
-                    -peak_idx,
-                )
-            )
-        else:
-            trace_dfd_x_plot = trace_dfd_x
-
-        self.trace_dfd_widget.plot(
-            trace_dfd_x_plot,
-            trace_live,
-            clear=True,
-            pen=pg.mkPen(color=(255, 255, 255), width=1),
-        )
-        self.trace_dfd_widget.plot(
-            trace_dfd_x_plot,
-            trace_sum,
-            pen=pg.mkPen(color=(180, 180, 180), width=2),
-        )
-        tau_ns, fit_curve, peak_idx, trace_sum_peak0, trace_dfd_x_peak0_seconds = self.estimateDfdDecayLifetimeNs(
-            trace_sum,
-            trace_dfd_x_seconds,
-            bin_width_ns,
-            max(int(nbins), 1),
-            tcycle_s,
-            start_level=self.ui.doubleSpinBox_trace_dfd_start_percent.value() / 100.0,
-            end_level=self.ui.doubleSpinBox_trace_dfd_end_percent.value() / 100.0,
-        )
-        self.latest_dfd_tau_fit_ns = tau_ns
-        if tau_ns is not None:
-            self.trace_dfd_widget.setLabel("top", f"tau_fit={tau_ns:.3f} ns - {axis_name}", "s" if axis_name == "Time" else None)
-        else:
-            self.trace_dfd_widget.setLabel("top", axis_name, "s" if axis_name == "Time" else None)
-
-        if fit_curve is not None:
-            if self.ui.checkBox_trace_dfd_time_axis.isChecked():
-                fit_x = fit_curve["x_fit_seconds"]
-            else:
-                fit_x = fit_curve["x_fit_bins"]
-            fit_y = fit_curve["y_fit"]
-            order = np.argsort(fit_x)
-            fit_x = fit_x[order]
-            fit_y = fit_y[order]
-            self.trace_dfd_widget.plot(
-                fit_x,
-                fit_y,
-                pen=None,
-                symbol="o",
-                symbolSize=3,
-                symbolBrush=(255, 200, 0),
-                symbolPen=pg.mkPen(color=(255, 200, 0), width=1),
-            )
+        with preview_presenter(self) as workflow:
+            return workflow.renderDfdTrace(trace_live, trace_sum, cycle_hz, nbins, peak_callback)
 
     def estimateDfdDecayLifetimeNs(
         self,
@@ -6592,88 +4974,8 @@ Have fun!
         start_level=0.95,
         end_level=0.25,
     ):
-        trace_sum = np.asarray(trace_sum, dtype=float)
-        trace_x_seconds = np.asarray(trace_x_seconds, dtype=float)
-        if (
-            trace_sum.size < 4
-            or trace_x_seconds.size != trace_sum.size
-            or not np.isfinite(bin_width_ns)
-            or bin_width_ns <= 0
-            or nbins <= 0
-            or not np.isfinite(tcycle_s)
-            or tcycle_s <= 0
-            or not np.isfinite(start_level)
-            or not np.isfinite(end_level)
-            or not (0.0 < end_level < start_level < 1.0)
-        ):
-            logger.debug("FIT: invalid input parameters")
-            return None, None, None, None, None
-
-        peak_idx = int(np.argmax(trace_sum))
-        trace_sum_peak0 = np.roll(trace_sum, -peak_idx)
-        trace_x_peak0_seconds = np.roll(
-            np.mod(trace_x_seconds - trace_x_seconds[peak_idx], tcycle_s),
-            -peak_idx,
-        )
-
-        peak_value = float(trace_sum_peak0[0])
-        if not np.isfinite(peak_value) or peak_value <= 0:
-            return None, None, peak_idx, trace_sum_peak0, trace_x_peak0_seconds
-
-        y_start = start_level * peak_value
-        idx_start_candidates = np.flatnonzero(trace_sum_peak0 <= y_start)
-        fallback_levels = [end_level, 0.30, 0.40]
-        fallback_levels = [level for level in fallback_levels if 0.0 < level < start_level]
-        fallback_levels = list(dict.fromkeys(fallback_levels))
-        selected_end_level = None
-        idx_end_candidates = np.asarray([], dtype=int)
-        y_end = None
-        for candidate_end_level in fallback_levels:
-            y_end_candidate = candidate_end_level * peak_value
-            idx_end_candidate = np.flatnonzero(trace_sum_peak0 <= y_end_candidate)
-            if idx_start_candidates.size != 0 and idx_end_candidate.size != 0:
-                selected_end_level = candidate_end_level
-                idx_end_candidates = idx_end_candidate
-                y_end = y_end_candidate
-                break
-
-        if idx_start_candidates.size == 0 or idx_end_candidates.size == 0:
-            return None, None, peak_idx, trace_sum_peak0, trace_x_peak0_seconds
-
-
-        start_idx = int(idx_start_candidates[0])
-        end_idx = int(idx_end_candidates[0])
-        if end_idx <= start_idx:
-            return None, None, peak_idx, trace_sum_peak0, trace_x_peak0_seconds
-
-        y_section = trace_sum_peak0[start_idx : end_idx + 1]
-        x_section_seconds = trace_x_peak0_seconds[start_idx : end_idx + 1]
-        positive = y_section > 0
-        if np.count_nonzero(positive) < 4:
-            return None, None, peak_idx, trace_sum_peak0, trace_x_peak0_seconds
-
-        x_fit_bins = np.arange(start_idx, end_idx + 1, dtype=float)[positive]
-        x_fit_seconds = x_section_seconds[positive]
-        y_fit_input = y_section[positive]
-        slope, intercept = np.polyfit(x_fit_bins, np.log(y_fit_input), 1)
-        if not np.isfinite(slope) or slope >= 0:
-            return None, None, peak_idx, trace_sum_peak0, trace_x_peak0_seconds
-
-        tau_ns = -float(bin_width_ns) / slope
-        if not np.isfinite(tau_ns) or tau_ns <= 0:
-            return None, None, peak_idx, trace_sum_peak0, trace_x_peak0_seconds
-
-        y_fit = np.exp(intercept + slope * x_fit_bins)
-        x_fit_bins_plot = np.mod(x_fit_bins + int(peak_idx), int(nbins))
-        x_fit_seconds_plot = np.mod(x_fit_seconds + int(peak_idx) * bin_width_ns * 1e-9, tcycle_s)
-
-        fit_curve = {
-            "fit_len": int(end_idx - start_idx + 1),
-            "x_fit_bins": x_fit_bins_plot,
-            "x_fit_seconds": x_fit_seconds_plot,
-            "y_fit": y_fit,
-        }
-        return float(tau_ns), fit_curve, peak_idx, trace_sum_peak0, trace_x_peak0_seconds
+        with preview_presenter(self) as workflow:
+            return workflow.estimateDfdDecayLifetimeNs(trace_sum, trace_x_seconds, bin_width_ns, nbins, tcycle_s, start_level, end_level)
 
     def updateColorLifetimeShiftControls(self):
         current_channel = self.ui.comboBox_plot_channel.currentText()
@@ -6977,6 +5279,18 @@ Have fun!
     @trace_action
     def fpgaConnectionButtonClicked(self, checked):
         """Connect when checked; stop, reset, and disconnect when unchecked."""
+        route = getattr(getattr(self.ui, "scan_selector", None), "route", None)
+        if checked and isinstance(route, ScanRouting) and (route.external_pi or route.flare_pi):
+            self._update_fpga_connection_button()
+            if route.flare_pi:
+                self.ui.statusBar.showMessage("Flare connects automatically when PI is armed.", 15000)
+                return
+            self.ui.statusBar.showMessage("External PI capture uses the PI connection only.", 15000)
+            return
+        if checked and isinstance(route, ScanRouting) and route.unavailable:
+            self._update_fpga_connection_button()
+            self.ui.statusBar.showMessage(route.unavailable, 15000)
+            return
         flare = getattr(self, "flare", None)
         if flare is not None and flare.selected is True:
             return flare.diagnostic("connect" if checked else "disconnect")
@@ -7000,366 +5314,9 @@ Have fun!
         finally:
             self._update_fpga_connection_button()
 
-    # @Slot()
-    # def connectButtonClicked(self):
-    #     self.connectCmd()
-
-    # def afterFpgaRun(self):
-    #     pass
-
     def initializeAcquisition(self, do_not_save=False, do_run=True, raw_stream_mode=False):
-        """
-        Initialize and configure acquisition parameters (registers, calibration, trace settings, etc.).
-        This method does NOT start the acquisition - it only prepares the system.
-        """
-        self.do_not_save = do_not_save
-        self.raw_stream_mode = raw_stream_mode
-
-        # Initialize DFD settings BEFORE circular motion to ensure correct state
-        flare = getattr(self, "flare", None)
-        if flare is not None and flare.selected is True:
-            raise RuntimeError("Flare uses its own acquisition coordinator; NI initialization is unavailable")
-        self.dfd_enable = self.ui.checkBox_DFD.isChecked()
-        self.DFD_nbins = self.ui.spinBox_DFD_nbins.value()
-
-        # Now initialize circular motion with correct DFD state
-        self.circularMotionActivateChanged()
-
-        if detector_uses_pispad23(self._current_detector_model()):
-            self._sync_pispad23_ttm_detector()
-        self.spadChannelsChanged()
-        self.mcs_manager.set_spad_channels(int(self.ui.comboBox_spad_channels.currentText()))
-
-        self.mcs_manager.set_dfd_enable(self.dfd_enable)
-        self.mcs_manager.set_DFD_nbins(self.DFD_nbins)
-
-        self.ui.progressBar_fifo_digital.setMaximum(5)
-        self.ui.progressBar_fifo_analog.setMaximum(5)
-        self.ui.progressBar_saving.setMaximum(5)
-
-        self.currentImage_pos = np.asarray(
-            (
-                self.ui.spinBox_off_x_um.value(),  # - self.ui.spinBox_range_x.value()/2,
-                self.ui.spinBox_off_y_um.value(),  # - self.ui.spinBox_range_y.value()/2,
-                self.ui.spinBox_off_z_um.value(),
-            )
-        )  # - self.ui.spinBox_range_z.value()/2,))
-
-        self.currentImage_size = np.asarray(
-            (
-                self.ui.spinBox_range_x.value(),
-                self.ui.spinBox_range_y.value(),
-                self.ui.spinBox_range_z.value(),
-            )
-        )
-
-        self.currentImage_pixels = np.asarray(
-            (
-                self.ui.spinBox_nx.value(),
-                self.ui.spinBox_ny.value(),
-                self.ui.spinBox_nframe.value(),
-            )
-        )
-
-        time_res = self.ui.spinBox_timeresolution.value()
-        time_bin = self.ui.spinBox_time_bin_per_px.value()
-
-        if self.ui.checkBox_circular.isChecked():
-            circ_repetition = self.ui.spinBox_circular_repetition.value()
-            circ_points = self.ui.spinBox_circular_points.value()
-        else:
-            circ_repetition = 1
-            circ_points = 1
-
-        tag_registers = self.tagClockRegisters()
-        Cx = time_res * self.clock_base
-
-        waitForLaserInCycle = self.ui.spinBox_waitForLaser.value() * 40e6
-        waitAfterFrame = self.ui.spinBox_waitAfterFrame.value() * 40e6
-        waitOnlyFirstTime = self.ui.checkBox_waitOnlyFirstTime.isChecked()
-
-        logger.debug("temporalSettingsChanged")
-
-        circular_motion = self.ui.checkBox_circular.isChecked()
-        dummy_data = self.ui.checkBox_DummyData.isChecked()
-
-        laser_seq_gui = [int(self.ui.comboLaserSeq_1.currentText()),
-                        int(self.ui.comboLaserSeq_2.currentText()),
-                        int(self.ui.comboLaserSeq_3.currentText()),
-                        int(self.ui.comboLaserSeq_4.currentText()),
-                        int(self.ui.comboLaserSeq_5.currentText()),
-                        int(self.ui.comboLaserSeq_6.currentText()),
-                        int(self.ui.comboLaserSeq_7.currentText()),
-                        int(self.ui.comboLaserSeq_8.currentText()),
-                        int(self.ui.comboLaserSeq_9.currentText()),
-                        int(self.ui.comboLaserSeq_10.currentText()),
-                        int(self.ui.comboLaserSeq_11.currentText()),
-                        int(self.ui.comboLaserSeq_12.currentText())
-                         ]
-
-        laser_sequence =  [laser_seq_gui[0],
-                           laser_seq_gui[1],
-                           laser_seq_gui[2],
-                           laser_seq_gui[3],
-                           laser_seq_gui[4],
-                           laser_seq_gui[5],
-                           laser_seq_gui[6],
-                           laser_seq_gui[7],
-                           laser_seq_gui[8],
-                           laser_seq_gui[9],
-                           laser_seq_gui[10],
-                           laser_seq_gui[11],
-                           0,0,0,0,0,0,0,0,0,0,0,0,
-                           ]
-
-        slave_mode = self.ui.checkBox_slavemode_enable.isChecked()
-        slave_type = self.ui.comboBox_slavemode_type.currentIndex()
-
-        vr0 = self.ui.checkBox_SPAD_VR0.isChecked()
-        vr1 = self.ui.checkBox_SPAD_VR0.isChecked()
-
-        xx = self.ui.spinBox_range_x.value()
-        yy = self.ui.spinBox_range_y.value()
-        zz = self.ui.spinBox_range_z.value()
-
-        calib_xx = self.ui.spinBox_calib_x.value()
-        calib_yy = self.ui.spinBox_calib_y.value()
-        calib_zz = self.ui.spinBox_calib_z.value()
-
-        if self.spad_channels == 49:
-            self.setRegistersDict(
-                {
-                    "detector_49_channel_mode_enable": True
-                }
-            )
-        else:
-            self.setRegistersDict(
-                {
-                    "detector_49_channel_mode_enable": False
-                }
-            )
-
-        offset_xx_um = self.ui.spinBox_off_x_um.value()
-        offset_yy_um = self.ui.spinBox_off_y_um.value()
-        offset_zz_um = self.ui.spinBox_off_z_um.value()
-
-        offset_xx, offset_yy, offset_zz = self._update_offset_voltage_labels()
-
-        numbers_xx = self.ui.spinBox_nx.value()
-        numbers_yy = self.ui.spinBox_ny.value()
-        numbers_ff = self.ui.spinBox_nframe.value()
-        numbers_repetition = self.ui.spinBox_nrepetition.value()
-
-        calibration_v_step = (
-                np.asarray([xx, yy, zz])
-                / np.asarray([calib_xx, calib_yy, calib_zz])
-                / np.asarray([numbers_xx, numbers_yy, numbers_ff])
-        )
-
-        offExtra_x_V = self.ui.spinBox_offExtra_x_V.value()
-        offExtra_y_V = self.ui.spinBox_offExtra_y_V.value()
-        offExtra_z_V = self.ui.spinBox_offExtra_z_V.value()
-
-        laserEnable0 = self.ui.checkBox_laser0.isChecked()
-        laserEnable1 = self.ui.checkBox_laser1.isChecked()
-        laserEnable2 = self.ui.checkBox_laser2.isChecked()
-        laserEnable3 = self.ui.checkBox_laser3.isChecked()
-        self.snake_walk_Activate_XY = self.ui.checkBox_snake.isChecked()
-        self.snake_walk_Activate_Z = self.ui.checkBox_snake_z.isChecked()
-        self.mcs_manager.set_activate_snake_walk_xy(self.snake_walk_Activate_XY)
-        self.mcs_manager.set_activate_snake_walk_z(self.snake_walk_Activate_Z)
-        self.compensationDelayForSnakeChanged(
-            self.ui.spinBox_compensation_delay.value()
-        )
-
-        start_offset = np.asarray(
-            [
-                offset_xx - (0.5 * xx / calib_xx) + offExtra_x_V,
-                offset_yy - (0.5 * yy / calib_yy) + offExtra_y_V,
-                offset_zz - (0.5 * zz / calib_zz) + offExtra_z_V,
-            ]
-        )
-
-        laser_debug = self.ui.checkBox_DFD_LaserDebug.isChecked()
-
-        self.setRegistersDict(
-            {
-                "time_bin_dwell_cycles": int(Cx),
-                "max_time_bins_per_pixel": int(time_bin),
-                **tag_registers,
-                "wait_laser_startup_cycles": int(waitForLaserInCycle),
-                "wait_post_frame_cycles": int(waitAfterFrame),
-                "wait_laser_first_time_only_enable": waitOnlyFirstTime,
-                "max_circular_point": circ_points,
-                "max_circular_repetition": circ_repetition,
-                "circular_scan_enable": circular_motion,
-                "dummy_data_enable": dummy_data,
-                "laser_excitation_sequence": laser_sequence,
-                "slave_mode_external_source_selector": slave_type,
-                "slave_mode_enable": slave_mode,
-                "spad_vr0_enable": vr0,
-                "spad_vr1_enable": vr1,
-                "xy_snake_scan_enable": self.snake_walk_Activate_XY,
-                "z_snake_scan_enable": self.snake_walk_Activate_Z,
-                "dfd_laser_sync_debug_enable": laser_debug,
-                # "AD5764_MaxBit": 1,
-                "axis_calibration_volts_per_step": calibration_v_step,
-                "axis_start_offset_volts": start_offset,
-                "max_pixel": numbers_xx,
-                "max_line": numbers_yy,
-                "max_frame": numbers_ff,
-                "max_repetition": numbers_repetition + 1,
-                "laser_1_enable": laserEnable0,
-                "laser_2_enable": laserEnable1,
-                "laser_3_enable": laserEnable2,
-                "laser_4_enable": laserEnable3,
-                "dfd_trigger_selector": 5, #IT MEANS GET DFD EVERY CIRCULAR SCANNING POINT THIS SHOULD NOT HARD-CODE
-            }
-        )
-
-        # self.pmtThresholdChanged()
-
-        # Keep requested settings separate from hardware read-back. Read-back
-        # contains indicators and can contain reset defaults from the last run.
-        self.current_plot_size_x_um = self.ui.spinBox_range_x.value()
-        self.current_plot_size_y_um = self.ui.spinBox_range_y.value()
-        self.current_plot_size_z_um = self.ui.spinBox_range_z.value()
-
-        self.current_number_px_x = self.ui.spinBox_nx.value()
-        self.current_number_px_y = self.ui.spinBox_ny.value()
-        self.current_number_px_z = self.ui.spinBox_nframe.value()
-
-        # self.rect_roi_modified_lock = True
-        self.rect_roi.setSize(
-            self.ui.spinBox_range_x.value(), self.ui.spinBox_range_y.value()
-        )
-        # self.rect_roi.setPos(-self.ui.spinBox_range_x.value() / 2 + self.ui.spinBox_off_x_um.value(),
-        #                      -self.ui.spinBox_range_y.value() / 2 + self.ui.spinBox_off_y_um.value())
-        self.rect_roi.setPos(
-            self.ui.spinBox_off_x_um.value(), self.ui.spinBox_off_y_um.value()
-        )
-        # self.rect_roi.setSize(self.ui.spinBox_nx.value(), self.ui.spinBox_ny.value())
-        # self.rect_roi.setPos(0., 0.) # for some bug this must be after setSize
-        self.rect_roi.update()
-
-        logger.debug(self.rect_roi.state)
-
-        # self.rect_roi_modified_lock = False
-        self.timerPreviewImg.start()
-
-        logger.debug(self.rect_roi.state)
-        self.updateMaxMinVoltages()
-
-        self.analogOutChanged()
-        self.configure_analog()
-
-        if do_run:
-            self.configure_stream_enables()
-        self.activateShowPreview(self.ui.checkBox_showPreview.isChecked() and not raw_stream_mode)
-
-
-        self.mcs_manager.set_do_not_save(do_not_save or self._mcs_saving_suppressed)
-        self.mcs_manager.set_raw_stream_mode(raw_stream_mode)
-
-        filename_for_ttm = self.defineFilename(with_folder=False)
-        if self.ttm_remote_is_up() and not do_not_save:
-            self.ttm_remote_manager.set_folder_name_remote(
-                self.ui.lineEdit_ttm_filename.text()
-            )
-            self.ttm_remote_manager.set_file_name_remote(
-                filename_for_ttm.replace(".h5", ".ttr")
-            )
-
-        filename = (
-            self.defineMetadataFilename(with_folder=True)
-            if raw_stream_mode
-            else self.defineFilename(with_folder=True)
-        )
-        self.last_requested_filename = filename
-        self.mcs_manager.set_filename_h5(filename)
-        if raw_stream_mode:
-            self.raw_stream_output_files = self.defineRawOutputFiles(filename)
-            self.mcs_manager.set_raw_output_files(self.raw_stream_output_files)
-        else:
-            self.raw_stream_output_files = {}
-        self.mcs_manager.set_autocorrelation_maxx(
-            self.ui.spinBox_FCSbins.value()
-        )
-
-        trace_bins = int(
-            self.ui.doubleSpinBox_binsize.value()
-            * 1e3
-            / (self.ui.spinBox_timeresolution.value())
-        )
-
-        trace_length = (
-                self.ui.doubleSpinBox_maxlength.value()
-                * 1e6
-                / (self.ui.spinBox_timeresolution.value())
-        )
-
-        trace_sample_per_bins = int(trace_length // trace_bins)
-
-        logger.debug("%s %s", "trace_bins", trace_bins)
-        logger.debug("%s %s", "trace_length", trace_length)
-        logger.debug("%s %s", "trace_sample_per_bins", trace_sample_per_bins)
-
-        self.mcs_manager.set_trace_bins(trace_bins=trace_bins)
-        self.mcs_manager.set_trace_sample_per_bins(
-            trace_sample_per_bins=trace_sample_per_bins
-        )
-
-        self.ui.label_trace_total_bins.setText("%s" % trace_sample_per_bins)
-        self.ui.label_configured_fifo_depth.setText(
-            "%d" % self.mcs_manager.fpga_handle.get_actual_fifo_depth()
-        )
-        if self.dfd_enable:
-            self.mcs_manager.set_clk_multiplier(
-                self.ui.spinBox_clk_base_multiplier.value()
-            )
-        else:
-            self.mcs_manager.set_clk_multiplier(1)
-
-        # self.mcs_manager.acquistion_run()
-        if self.ttm_remote_is_up() and not do_not_save:
-            self.ttm_remote_manager.start_ttm_recv()
-
-        if self.ui.checkBox_uttmActivate.isChecked() and \
-           self.ui.checkBox_uttm_auto.isChecked() and \
-           not do_not_save :
-               self.pushButton_uttm_start_clicked()
-
-        self.mcs_manager.pispad23_batch_size = self.ui.spinBox_pispad23ttm_uimg_batch.value()
-        trigger = getattr(self, "software_trigger", None)
-        if do_run and trigger is not None and trigger.selected():
-            trigger.prepare(do_not_save)
-        self.mcs_manager.run()
-
-        self.plugin_signals.signal.emit("beforeRun")
-
-        if do_run:
-            if detector_uses_pispad23(self._current_detector_model()):
-                self._waiting_for_pispad23 = True
-                self.pispad23_timetagging.start(
-                    filename, stream_microimage=True, preview=do_not_save,
-                    continuous_preview=getattr(self, "_continuous_preview", True),
-                    microimage_worker=self.mcs_manager.previewProcess,
-                    record=(not do_not_save and self.ui.checkBox_pispad23ttmActivate.isChecked()
-                            and not detector_uses_pispad23_pipeline(self._current_detector_model())),
-                    mode="intensity" if detector_uses_pispad23_pipeline(self._current_detector_model()) else "timestamp",
-                    wait_for_trigger=trigger is not None and trigger.active,
-                    metadata=self._pispad23_metadata_snapshot(),
-                )
-            elif trigger is not None and trigger.active:
-                trigger.arm()
-            elif (not do_not_save and self.ui.checkBox_pispad23ttmActivate.isChecked()
-                    and self._current_detector_model() != DETECTOR_DISABLED):
-                self._waiting_for_pispad23 = True
-                self.pispad23_timetagging.start(filename, metadata=self._pispad23_metadata_snapshot())
-            else:
-                self.sendCmdRun()
-
-        self.update_fingerprint_mask()
+        with acquisition_presenter(self) as workflow:
+            return workflow.initializeAcquisition(do_not_save, do_run, raw_stream_mode)
 
     @Slot()
     @trace_action
@@ -7436,43 +5393,8 @@ Have fun!
             self.ui.label_trace_total_bins.setStyleSheet("")
 
     def configure_analog(self):
-        """
-        configure the dictionary for the analog input
-        """
-        logger.debug("Configure Analog")
-        # ANALOG CONFIGURATION
-        # self.ui.checkBox_analog_in_integrate_AI0
-        # self.ui.checkBox_analog_in_integrate_AI1
-        # self.ui.checkBox_analog_in_integrate_AI2
-        # self.ui.checkBox_analog_in_integrate_AI3
-        #
-        # self.ui.checkBox_analog_in_invert_AI0
-        # self.ui.checkBox_analog_in_invert_AI1
-        # self.ui.checkBox_analog_in_invert_AI2
-        # self.ui.checkBox_analog_in_invert_AI3
-        #
-        # self.ui.checkBox_analog_in_differentiate_A
-        # self.ui.checkBox_analog_in_differentiate_B
-        #
-        # self.ui.comboBox_analogSelect_A
-        # self.ui.comboBox_analogSelect_B
-
-        self.setRegistersDict(
-            {
-                "analog_channel_0_integrate_enable": self.ui.checkBox_analog_in_integrate_AI0.isChecked(),
-                "analog_channel_0_invert_enable": self.ui.checkBox_analog_in_invert_AI0.isChecked(),
-                "analog_channel_1_integrate_enable": self.ui.checkBox_analog_in_integrate_AI1.isChecked(),
-                "analog_channel_1_invert_enable": self.ui.checkBox_analog_in_invert_AI1.isChecked(),
-                "analog_channel_2_integrate_enable": self.ui.checkBox_analog_in_integrate_AI2.isChecked(),
-                "analog_channel_2_invert_enable": self.ui.checkBox_analog_in_invert_AI2.isChecked(),
-                "analog_channel_3_integrate_enable": self.ui.checkBox_analog_in_integrate_AI3.isChecked(),
-                "analog_channel_3_invert_enable": self.ui.checkBox_analog_in_invert_AI3.isChecked(),
-                "analog_a_input_selector": self.ui.comboBox_analogSelect_A.currentIndex(),
-                "analog_b_input_selector": self.ui.comboBox_analogSelect_B.currentIndex(),
-                "analog_a_differential_mode_enable": self.ui.checkBox_analog_in_differentiate_A.isChecked(),
-                "analog_b_differential_mode_enable": self.ui.checkBox_analog_in_differentiate_B.isChecked(),
-            }
-        )
+        with acquisition_presenter(self) as workflow:
+            return workflow.configure_analog()
 
     def activateShowPreview(self, enable):
         """
@@ -7481,37 +5403,8 @@ Have fun!
         self.mcs_manager.activateShowPreview(enable)
 
     def configure_stream_enables(self):
-        """
-        Configure the firmware output-stream enable registers.
-        """
-
-        logger.debug("configure_stream_enables")
-        logger.debug("%s %s", "DFD", self.dfd_enable)
-
-        fifo = []
-        if self.ui.checkBox_fifo_digital.isChecked():
-            fifo.append("stream_out_main")
-        if self.ui.checkBox_fifo_analog.isChecked():
-            fifo.append("stream_out_aux")
-
-        self.mcs_manager.setActivatedFifo(fifo)
-
-        if self.dfd_enable:
-            self.setRegistersDict(
-                {
-                    "dfd_enable": True,
-                    "stream_out_aux_enable": self.ui.checkBox_fifo_analog.isChecked(),
-                    "stream_out_main_enable": self.ui.checkBox_fifo_digital.isChecked(),
-                }
-            )
-        else:
-            self.setRegistersDict(
-                {
-                    "dfd_enable": False,
-                    "stream_out_aux_enable": self.ui.checkBox_fifo_analog.isChecked(),
-                    "stream_out_main_enable": self.ui.checkBox_fifo_digital.isChecked(),
-                }
-            )
+        with acquisition_presenter(self) as workflow:
+            return workflow.configure_stream_enables()
 
     def updateRectLimit(self):
         """
@@ -7583,34 +5476,8 @@ Have fun!
 
     @trace_action
     def updatePreviewConfiguration(self):
-        """
-        update the preview configuration - channel selection
-        """
-        flare = getattr(self, "flare", None)
-        if flare is not None and flare.selected is True:
-            return flare.update_display()
-        logger.debug("updatePreviewConfiguration")
-
-        t = self.ui.comboBox_plot_channel.currentText()
-        self.ui.label_plot_channel.setText("Ch. selected: %s" % t.upper())
-
-        if t.isnumeric():
-            self.selected_channel = int(t)
-        else:
-            self.selected_channel = t
-
-        self.mcs_manager.update_shared_dict(
-            {
-                "proj": self.ui.comboBox_view_projection.currentText(),
-                "channel": self.selected_channel,
-                "lifetime_channel": self.getLifetimeSourceChannel(),
-                "lifetime_estimator": self.getLifetimeEstimator(),
-                "activate_autocorrelation": self.ui.checkBox_fcs_preview.isChecked(),
-                "activate_trace": self.ui.checkBox_trace_on.isChecked(),
-                "accumulate_preview_photons": self.ui.checkBox_accumulate_preview_photons.isChecked(),
-            }
-        )
-        logger.debug(self.mcs_manager.read_shared_dict())
+        with preview_presenter(self) as workflow:
+            return workflow.updatePreviewConfiguration()
 
     def defineFilename(self, with_folder=True):
         """
@@ -7666,188 +5533,14 @@ Have fun!
         self.beginAcquisition(is_preview=False)
 
     def _prepare_fpga_for_acquisition(self):
-        """Connect when necessary and reset the scan FSM before each run."""
-        if not self.mcs_manager.is_connected:
-            logger.debug("FPGA not connected, connecting now...")
-            self.connectFPGA()
-        else:
-            logger.debug("FPGA already connected")
-
-        # A freshly loaded firmware is not guaranteed to have observed a stop
-        # command.  Without this pulse the first start can be ignored, while a
-        # later run succeeds only because stopping the first one reset the FSM.
-        self.mcs_manager.quick_reset_fpga(
-            timeout=self.FPGA_IDLE_TIMEOUT_SECONDS
-        )
-        # Replay requested controls after VI startup/reset, never stale command
-        # edges or read-back indicators from a previous acquisition.
-        self.setRegistersDict({
-            key: value for key, value in self.configurationFPGA_dict.items()
-            if key not in ("start_command", "stop_command")
-        })
-        forced = self.ui.checkBox_pulsing_forced.isChecked() and not self.ui.checkBox_DFD.isChecked()
-        if forced:
-            self.setRegistersDict({"laser_time_bin_mode_enable": True, "max_laser_time_bin": 1})
-            self.setRegistersDict({"laser_force_pulsing_enable": True})
-        elif "laser_force_pulsing_enable" in self.configurationFPGA_dict:
-            self.setRegistersDict({"laser_force_pulsing_enable": False})
+        with acquisition_presenter(self) as workflow:
+            return workflow._prepare_fpga_for_acquisition()
 
     @Slot()
     @trace_action
     def beginAcquisition(self, is_preview=False, *, continuous_preview=True):
-        """
-        Start the acquisition with unified initialization for both normal and preview modes.
-        
-        Args:
-            is_preview (bool): If True, run in preview mode (limited repetitions, no saving).
-                             If False, run in normal acquisition mode.
-        """
-        plugin_manager = getattr(self, "plugin_manager", None)
-        if plugin_manager is not None and plugin_manager.run_active is True:
-            return
-        flare = getattr(self, "flare", None)
-        if flare is not None and flare.selected is True:
-            return flare.begin(is_preview)
-        logger.debug("beginAcquisition(is_preview=%s)" % is_preview)
-        trigger = getattr(self, "software_trigger", None)
-        if trigger is not None and (trigger.active or not trigger.validate()):
-            return
-
-        if (self.pispad23_timetagging.active or self.pispad23_timetagging.calibrating
-                or self.pispad23_timetagging.querying):
-            self.ui.statusBar.showMessage("Wait for the current PI SPAD23R operation to finish.", 5000)
-            return
-        self.pispad23_timetagging.metadata_source = None
-        self._continuous_preview = continuous_preview
-        self._mcs_saving_suppressed = not is_preview and self.ui.checkBox_noMcsSaveWithTtm.isChecked() and (
-            self.ui.checkBox_ttmActivate.isChecked()
-            or (self.ui.checkBox_uttmActivate.isChecked() and self.ui.checkBox_uttm_auto.isChecked())
-            or (self.ui.checkBox_pispad23ttmActivate.isChecked()
-                and not detector_uses_pispad23_pipeline(self._current_detector_model()))
-        )
-        if self._current_detector_model() == DETECTOR_DISABLED:
-            self._mcs_saving_suppressed = True
-
-        # Enable TTM if requested
-        if self.ui.checkBox_ttmActivate.isChecked():
-            self.ttm_activate_change_state()
-
-        # Update UI button states
-        self.ui.pushButton_previewStart.setEnabled(False)
-        self.ui.pushButton_previewConfiguredRepetitions.setEnabled(False)
-        self.ui.pushButton_acquisitionStart.setEnabled(False)
-        self.ui.pushButton_stop.setEnabled(True)
-
-        # Validate and start the FPGA before allocating acquisition workers or
-        # activating any FIFO readers.
-        try:
-            self._prepare_fpga_for_acquisition()
-        except Exception as error:
-            logger.exception("FPGA preparation failed; acquisition not started")
-            if self.mcs_manager.is_connected:
-                try:
-                    self.disconnectFPGA()
-                except Exception:
-                    logger.exception(
-                        "Could not fully close the failed FPGA connection"
-                    )
-            self.ui.pushButton_previewStart.setEnabled(True)
-            self.ui.pushButton_previewConfiguredRepetitions.setEnabled(True)
-            self.ui.pushButton_acquisitionStart.setEnabled(True)
-            self.ui.pushButton_stop.setEnabled(False)
-            self.ui.pushButton_fpga_connection_cmd.setEnabled(True)
-            self._update_fpga_connection_button()
-            self.ui.statusBar.showMessage("FPGA initialization failed.", 5000)
-            self._show_fpga_initialization_error(error)
-            return
-
-        # Configure preview settings
-        self.updatePreviewConfiguration()
-
-        # Reset current image state
-        self.currentImage = None
-        self.activeFile = False
-        self.mcs_manager.acquisition_done_reset()
-        self.mcs_manager.acquisition_almost_done_reset()
-
-        # Set acquisition mode flags
-        self.ui.label_ETA.setText("--")
-        self.started_normal = not is_preview
-        self.started_preview = is_preview
-        self._sync_pispad23_ttm_detector()
-        self.ui.comboBox_detector_model.setEnabled(False)
-        self._pending_program_state_after_stop = None
-        raw_stream_mode = (not is_preview) and not self._mcs_saving_suppressed and self.ui.checkBox_rawStreamAcquisition.isChecked() and not detector_uses_pispad23(self._current_detector_model())
-        self.raw_stream_mode = raw_stream_mode
-        self._auto_lifetime_correction_completed = False
-        self._syncAutoLifetimeCorrectionWithPlotSelection()
-
-        # Hide ROI and reset progress bars
-        self.rect_roi.hide()
-        self.ui.progressBar_repetition.setValue(0)
-        self.ui.progressBar_frame.setMaximum(0)
-        self.ui.progressBar_fifo_digital.setMaximum(5)
-        self.ui.progressBar_fifo_analog.setMaximum(5)
-        self.ui.progressBar_saving.setMaximum(5)
-
-        # Save current GUI configuration for later comparison
-        self.configurationGUI_dict_beforeStart = self.getGUI_data()
-
-        # If preview mode, adjust repetitions and disable certain controls
-        if is_preview:
-            self.nrepetition_before_run_preview = self.ui.spinBox_nrepetition.value()
-            old_lock = self.lockspatialSettingsChanged
-            self.lockspatialSettingsChanged = True
-            if continuous_preview:
-                self.ui.spinBox_nrepetition.setValue(30000)
-            self.ui.spinBox_nx.setEnabled(0)
-            self.ui.spinBox_ny.setEnabled(0)
-            self.ui.spinBox_nframe.setEnabled(0)
-            self.ui.spinBox_nrepetition.setEnabled(0)
-            self.lockspatialSettingsChanged = old_lock
-
-            # Apply preview-specific settings
-            self.positionSettingsChanged_apply()
-            self.temporalSettingsChanged()
-            self.plotSettingsChanged()
-
-            # Disable additional UI elements for preview
-            self.ui.checkBox_fifo_digital.setEnabled(False)
-            self.ui.checkBox_fifo_analog.setEnabled(False)
-            self.ui.checkBox_DFD.setEnabled(False)
-            self.ui.checkBox_uttmActivate.setEnabled(False)
-            self.ui.checkBox_ttmActivate.setEnabled(False)
-            self.ui.pushButton_externalProgram.setEnabled(False)
-
-        # Prepare plug-in hardware before workers, recorders, or run commands.
-        try:
-            plugin_manager = getattr(self, "plugin_manager", None)
-            if plugin_manager is not None:
-                plugin_manager.prepare_run(is_preview)
-            self.initializeAcquisition(
-                do_not_save=is_preview,
-                do_run=True,
-                raw_stream_mode=raw_stream_mode,
-            )
-        except Exception as error:
-            logger.exception("Acquisition startup failed")
-            self.stop()
-            self.ui.statusBar.showMessage(str(error), 10000)
-            QMessageBox.warning(self, "Acquisition startup failed", str(error))
-            return
-
-        if is_preview:
-            self.preview_run_id += 1
-            self.last_preview_started_at = self._make_status_timestamp()
-            self._set_program_state(
-                self.PROGRAM_STATE_PREVIEW, "preview_started"
-            )
-        else:
-            self.acquisition_run_id += 1
-            self.last_acquisition_started_at = self._make_status_timestamp()
-            self._set_program_state(
-                self.PROGRAM_STATE_ACQUISITION, "acquisition_started"
-            )
+        with acquisition_presenter(self) as workflow:
+            return workflow.beginAcquisition(is_preview, continuous_preview=continuous_preview)
 
     def _browse_pispad23_path(self, field, directory):
         if directory:
@@ -7859,17 +5552,49 @@ Have fun!
 
     def _pispad23_metadata_snapshot(self):
         return dict(comment=self.ui.lineEdit_comment.toPlainText(),
-            mcs_filename=self.mcs_manager.shared_dict["filenameh5"], groups={
+            mcs_filename=self.mcs_manager.filenameh5, groups={
             "configurationSpadFCSmanager": dict(self.mcs_manager.registers_configuration),
             "configurationFPGA": dict(self.configurationFPGA_dict),
             "configurationGUI": self._gui_config_for_h5(self.getGUI_data()),
             "configurationGUI_beforeStart": self._gui_config_for_h5(self.configurationGUI_dict_beforeStart),
         })
 
+    def _prepare_managed_flare_scan(self):
+        self._managed_scan = self.flare.prepare_managed_scan(self.getGUI_data(), self._managed_flare_finished)
+        self.ui.flare_sync_outputs.setEnabled(False)
+
+    def _start_managed_flare_scan(self):
+        managed = getattr(self, "_managed_scan", None)
+        if isinstance(managed, ManagedScan):
+            self.ui.statusBar.showMessage("Detector armed. Starting Flare scan.")
+            managed.detector_ready()
+
+    def _managed_flare_finished(self, complete, error):
+        self._managed_scan = None
+        self.ui.flare_sync_outputs.setEnabled(True)
+        if complete and self.started_normal:
+            self.finalizeAcquisition()
+        else:
+            self.stop()
+            if error:
+                self.ui.statusBar.showMessage(error, 15000)
+
     def _start_after_pispad23_ready(self):
         if self._waiting_for_pispad23 and (self.started_normal or self.started_preview):
             self._waiting_for_pispad23 = False
             try:
+                managed = getattr(self, "_managed_scan", None)
+                if isinstance(managed, ManagedScan):
+                    self._start_managed_flare_scan()
+                    return
+                route = getattr(getattr(self.ui, "scan_selector", None), "route", None)
+                if isinstance(route, ScanRouting) and route.external_pi:
+                    message = "PI SPAD23R armed. Start the external scanner."
+                    if detector_uses_pispad23_timestamp(route.detector):
+                        from .pispad23_timetagging import EXTERNAL_TIMESTAMP_START_SECONDS
+                        message = f"PI SPAD23R armed. Start the external scanner within {EXTERNAL_TIMESTAMP_START_SECONDS} seconds."
+                    self.ui.statusBar.showMessage(message)
+                    return
                 trigger = getattr(self, "software_trigger", None)
                 if trigger is not None and trigger.active:
                     trigger.arm()
@@ -7885,6 +5610,10 @@ Have fun!
         self.ui.statusBar.showMessage(message, 15000)
 
     def _pispad23_recording_finished(self):
+        managed = getattr(self, "_managed_scan", None)
+        if isinstance(managed, ManagedScan):
+            managed.detector_finished()
+            return
         if detector_uses_pispad23(self._current_detector_model()) and not self.pispad23_timetagging.stopping:
             if not self._software_trigger_can_finalize():
                 return
@@ -7901,277 +5630,68 @@ Have fun!
             self._sync_pispad23_ttm_detector()
 
     def _plot_pispad23_microimage(self):
-        if not detector_uses_pispad23(self._current_detector_model()):
-            return
-        status = self.mcs_manager.shared_dict.get("pispad23_uimg_status", {})
-        dwell_seconds = self.ui.spinBox_timeresolution.value() * self.ui.spinBox_time_bin_per_px.value() * 1e-6
-        if self.ui.checkBox_circular.isChecked():
-            dwell_seconds *= self.ui.spinBox_circular_points.value() * self.ui.spinBox_circular_repetition.value()
-        if detector_uses_pispad23_pipeline(self._current_detector_model()):
-            internal_dwell = self.ui.doubleSpinBox_pispad23_intensity_dwell.value()
-            if internal_dwell > 0:
-                dwell_seconds = internal_dwell * 1e-6
-        delay = status.get("pending_dwells", 0) * dwell_seconds
-        self.ui.label_preview_delay.setText(f"{delay:.3f}")
-        self.ui.label_preview_delay.setToolTip(
-            "Estimated queued acquisition time: recorder and local dwells awaiting preview processing. "
-            "Excludes scan waits and data not yet decoded by Rust. Blinks above 1 second."
-        )
-        # Use the preview timer for a half-second warning phase, with no extra timer.
-        warning = delay > 1.0 and int(time.monotonic() * 2) % 2 == 0
-        self.ui.label_preview_delay.setStyleSheet(
-            "border: 1px solid red; height: 8px; background: rgb(255,128,128);"
-            if warning else "height: 8px; background: None;"
-        )
-        if status.get("frame") is None:
-            return
-        self.ui.label_tot_num_dat_point_val.setText(
-            f"PI SPAD23R uimg: {status['total_dwells']} dwells processed; "
-            f"{status.get('available', 0)} queued on recorder; "
-            f"{status.get('local_pending', 0)} queued locally"
-        )
-        self.ui.label_current_frame_val.setText(str(status["frame"] + 1))
-        plane, dwells = {
-            0: (0, status["frame_dwells"]),
-            1: (2, status["recent_dwells"]),
-            2: (3, status["last_frame_dwells"]),
-        }[self.fingerprint_visualization]
-        fingerprint = self.mcs_manager.preview_repository.get_fingerprint(plane)
-        fingerprint = fingerprint / max(dwells * dwell_seconds, 1e-12) * self.fingerprint_mask
-        self.draw_fingerprint(fingerprint, self.mcs_manager.getFingerprintSaturation())
-        if self.ui.checkBox_correlationMatrix.isChecked():
-            self.microimage_analysis(fingerprint)
-        if self.ui.checkBox_showPreview.isChecked():
-            image, _, auto_levels, auto_range, pos, scale = self.getCurrentPreviewImage()
-            self.im_widget.setImage(image, autoLevels=auto_levels, autoRange=auto_range,
-                                    levelMode="mono", pos=pos, scale=scale)
+        with preview_presenter(self) as workflow:
+            return workflow._plot_pispad23_microimage()
 
     @Slot()
     @trace_action
     def ttm_activate_change_state(self):
-        """
-        activate or deactivate the TTM
-        """
-
-        if self.ui.checkBox_ttmActivate.isChecked():
-            if self.ttm_remote_manager is None:
-                ip = self.ui.label_ttm_IP.text()
-                port = int(self.ui.lineEdit_ttmPort.text())
-
-                self.ui.radioButton_ttm_remote.setEnabled(False)
-                self.ui.radioButton_ttm_local.setEnabled(False)
-                self.ui.lineEdit_ttmPort.setEnabled(False)
-                self.ui.label_ttm_IP.setEnabled(False)
-
-                if self.ui.radioButton_ttm_remote.isChecked():
-                    logger.debug("self.ui.radioButton_ttm_local.isChecked()==True")
-                    local_executable = ""
-                else:
-                    local_executable = self.ui.lineEdit_ttm_executable_path.text()
-                    ip = "127.0.0.1"
-
-                self.ttm_remote_manager = TtmRemoteManager(
-                    ip, port, local_executable=local_executable
-                )
-        else:
-            self.ui.radioButton_ttm_remote.setEnabled(True)
-            self.ui.radioButton_ttm_local.setEnabled(True)
-            self.ui.lineEdit_ttmPort.setEnabled(True)
-            self.ui.label_ttm_IP.setEnabled(True)
-
-            if self.ttm_remote_manager is not None:
-                self.ttm_remote_manager.close()
-                self.ttm_remote_manager = None
+        with remote_controls(self) as workflow:
+            return workflow.ttm_activate_change_state()
 
     def ttm_remote_is_up(self):
-        """
-        check if the TTM is up
-        """
-        logger.debug("check if ttm_remote_is_up")
-        if self.ttm_remote_manager is not None:
-            if self.ttm_remote_manager.is_ready():
-                return True
-        return False
+        with remote_controls(self) as workflow:
+            return workflow.ttm_remote_is_up()
 
     @Slot()
     @trace_action
     def pushButton_uttm_start_clicked(self):
-        logger.debug("pushButton_uttm_start")
-        ip, port = self.ui.lineEdit_uttm_addr.text().split(":")
-        self.ui.label_uttm_ip.setText(ip)
-        url =  "http://"+self.ui.lineEdit_uttm_addr.text()
-        data = {}
-        try:
-            r = requests.post(url+"/start", data=data)
-            self.ui.textEdit_uttm_status.setText(json.dumps(r.json(), indent=4))
-            if not self.ui.checkBox_uttm_watchdog.isChecked():
-                self.ui.checkBox_uttm_watchdog.setChecked(True)
-                self.checkBox_uttm_watchdog_clicked()
-        except (requests.RequestException, ValueError):
-            logger.debug('Could not start the uTTM recorder', exc_info=True)
-            logger.debug("Impossible to connect: " + url+"/start")
+        with remote_controls(self) as workflow:
+            return workflow.pushButton_uttm_start_clicked()
 
     @Slot()
     @trace_action
     def pushButton_uttm_stop_clicked(self):
-        logger.debug("pushButton_uttm_stop_clicked")
-        ip, port = self.ui.lineEdit_uttm_addr.text().split(":")
-        self.ui.label_uttm_ip.setText(ip)
-        url =  "http://"+self.ui.lineEdit_uttm_addr.text()
-        data = {}
-        try:
-            r = requests.post(url+"/stop", data=data)
-            self.ui.textEdit_uttm_status.setText(json.dumps(r.json(), indent=4))
-        except (requests.RequestException, ValueError):
-            logger.debug('Could not stop the uTTM recorder', exc_info=True)
-            logger.debug("Impossible to connect: " + url+"/stop")
+        with remote_controls(self) as workflow:
+            return workflow.pushButton_uttm_stop_clicked()
 
     def sizeof_fmt(self, num, suffix="B"):
-        #num = float(num)
-        for unit in ["", "K", "M", "G", "T"]:
-            if abs(num) < 1024.0:
-                return f"{num:3.1f} {unit}{suffix}"
-            num /= 1024.0
-        return f"{num:.1f} P{suffix}"
+        with remote_controls(self) as workflow:
+            return workflow.sizeof_fmt(num, suffix)
 
     def pretty_html(self, data) -> str:
-        uploader = data["uploader"]
-
-        # Disk usage percentages
-        total = data["disk_usage"][0]
-        used = data["disk_usage"][1]
-        free = data["disk_usage"][2]
-        free_percent = free / total * 100 if total > 0 else 0
-        used_percent = used / total * 100 if total > 0 else 0
-
-        html = f"""
-        <h2 style="color:#00aaff">📡 Acquisition Status</h2>
-        <p><b>Acquisition running:</b> {data['acquisition_running']}</p>
-        <p><b>Upload running:</b> {data['upload_running']}</p>
-        <p><b>PID:</b> {data['pid']}</p>
-        <p><b>Remote file:</b> {data['remote_filename']}</p>
-        <p><b>Local file:</b> {data['local_filename']}</p>
-        <p><b>Free RAM:</b> {self.sizeof_fmt(data['free_ram'])}</p>
-        <p><b>File size:</b> {self.sizeof_fmt(data['file_size'])}</p>
-
-        <h3 style="color:#ffaa00">💾 Disk usage</h3>
-        <p><b>Total:</b> {self.sizeof_fmt(total)} | <b>Used:</b> {self.sizeof_fmt(used)} | <b>Free:</b> {self.sizeof_fmt(free)}</p>
-        {self.progress_bar_html(used_percent, "#ff5555")}
-        <p style="font-size:11px; color:#666;">Free space: {free_percent:.1f}%</p>
-
-        <h3 style="color:#00cc66">🚀 Uploader</h3>
-        <p><b>Bytes sent:</b> {self.sizeof_fmt(uploader['bytes_sent'])} / {self.sizeof_fmt(uploader['total_bytes'])}</p>
-        {self.progress_bar_html(uploader['percent'], "#00cc66")}
-        <p><b>Elapsed:</b> {uploader['elapsed']} s | <b>ETA:</b> {uploader['eta']} s</p>
-        <p><b>Speed:</b> {self.sizeof_fmt(int(uploader['speed']))}/s</p>
-        <p><b>Completed:</b> {"✅ Yes" if uploader['completed'] else "❌ No"}</p>
-        """
-        return html
+        with remote_controls(self) as workflow:
+            return workflow.pretty_html(data)
 
     def progress_bar_html(self, percent: float, color="#00cc66") -> str:
-        """Return a simple HTML progress bar"""
-        return f"""
-        <div style="border:1px solid #ccc; width:100%; height:18px; border-radius:4px; background:#f0f0f0;">
-          <div style="width:{percent:.1f}%; height:100%; background:{color}; border-radius:4px;"></div>
-        </div>
-        <p style="font-size:11px; color:#555;">{percent:.1f}%</p>
-        """
+        with remote_controls(self) as workflow:
+            return workflow.progress_bar_html(percent, color)
 
     @Slot()
     @trace_action
     def pushButton_uttm_status_clicked(self):
-        logger.debug("pushButton_uttm_status")
-
-        ip, port = self.ui.lineEdit_uttm_addr.text().split(":")
-        self.ui.label_uttm_ip.setText(ip)
-        url =  "http://"+self.ui.lineEdit_uttm_addr.text()
-
-        try:
-            r = requests.get(url+"/status", timeout=0.5)
-
-            data = r.json()
-            try:
-                self.ui.textEdit_uttm_status.setHtml(self.pretty_html(data))
-            except (KeyError, TypeError, ValueError):
-                logger.debug('uTTM status layout is unavailable; displaying JSON', exc_info=True)
-                self.ui.textEdit_uttm_status.setText(json.dumps(r.json(), indent=4))
-        except (requests.RequestException, ValueError):
-            logger.debug('Could not read uTTM status', exc_info=True)
-            self.timerUttmWatchDog = None
-            logger.debug("%s %s", "Failed ", url+"/status")
-            self.ui.checkBox_uttm_watchdog.setChecked(False)
-
-        try:
-            r = requests.get(url+"/log_last", timeout=0.5)
-            self.ui.textEdit_uttm_log.setText(r.text)
-        except requests.RequestException:
-            logger.debug('Could not read the uTTM log', exc_info=True)
-            self.timerUttmWatchDog = None
-            logger.debug("%s %s", "Failed ", url + "/log_last")
-            self.ui.checkBox_uttm_watchdog.setChecked(False)
+        with remote_controls(self) as workflow:
+            return workflow.pushButton_uttm_status_clicked()
 
     @trace_action
     def pushButton_uttm_test_clicked(self):
-        logger.debug("pushButton_uttm_test_clicked")
+        with remote_controls(self) as workflow:
+            return workflow.pushButton_uttm_test_clicked()
 
     @trace_action
     def pushButton_uttm_check_laser_clicked(self):
-        logger.debug("pushButton_uttm_check_laser_clicked")
-
-        ip, port = self.ui.lineEdit_uttm_addr.text().split(":")
-        self.ui.label_uttm_ip.setText(ip)
-        url = "http://" + self.ui.lineEdit_uttm_addr.text()
-
-        self.uttm_laser_widget = pg.PlotWidget(self)
-        #self.uttm_laser_widget.setToolTip("Double-click for reset the trace")
-        self.uttm_laser_widget.setLabel("left", "count", "")
-        self.uttm_laser_widget.setLabel("bottom", "Time", "s")
-        self.ui.gridLayout_uttm_preview.addWidget(self.uttm_laser_widget, 0, 0)
-        self.uttm_laser_widget.show()
-        self.uttm_laser_widget.setDownsampling(1, True, "mean")
-        self.uttm_laser_widget.setMinimumSize(100, 130)
-        try:
-            r = requests.get(url + "/show_preview", timeout=1.1)
-            j = r.json()
-            #self.ui.textEdit_uttm_status.setText(json.dumps(j, indent=4))
-        except (requests.RequestException, ValueError):
-            logger.debug('Could not load the uTTM laser preview', exc_info=True)
-            logger.debug("%s %s", "Failed ", url + "/show_preview")
-            return
-
-        self.ui.label_uttm_laser_freq.setText("Laser freq. found: %s MHz" % j["laser_frequency"])
-
-        x=[]
-        y=[]
-        for i in j["histogram"]:
-            x_pos = i["end"]
-            if isinstance(x_pos, (int, float, complex)):
-                x.append(x_pos)
-            else:
-                x.append(2*x[-1]-x[-2])
-            y.append(i["count"])
-
-        self.uttm_laser_widget.plot(np.asarray(x)*1.0e-12, np.asarray(y), clear=True)
+        with remote_controls(self) as workflow:
+            return workflow.pushButton_uttm_check_laser_clicked()
 
     @Slot()
     @trace_action
     def checkBox_uttm_watchdog_clicked(self):
-        logger.debug("checkBox_uttm_watchdog_clicked")
-        if self.ui.checkBox_uttm_watchdog.isChecked():
-            self.timerUttmWatchDog = QTimer(None)
-            self.timerUttmWatchDog_mutex = QMutex()
-            self.timerUttmWatchDog.timeout.connect(self.uttm_watchdog_trigger)
-            self.timerUttmWatchDog.setInterval(1500)
-            self.timerUttmWatchDog.start()
-        else:
-            if self.timerUttmWatchDog is not None:
-                self.timerUttmWatchDog.stop()
-            self.timerUttmWatchDog = None
+        with remote_controls(self) as workflow:
+            return workflow.checkBox_uttm_watchdog_clicked()
 
     def uttm_watchdog_trigger(self):
-        self.timerUttmWatchDog_mutex.lock()
-        self.pushButton_uttm_status_clicked()
-        self.timerUttmWatchDog_mutex.unlock()
+        with remote_controls(self) as workflow:
+            return workflow.uttm_watchdog_trigger()
 
     @Slot()
     @trace_action
@@ -8285,126 +5805,16 @@ Have fun!
     @Slot()
     @trace_action
     def projChanged(self):
-        logger.debug("projChanged()")
-        self.plotPreviewImage()
-
-        logger.debug("self.im_widget.autoRange()")
-        self.im_widget.autoRange()
-
-        self.drawMarkers()
-        self.checkAlerts()
-
-        proj = self.ui.comboBox_view_projection.currentText()
-        if len(proj) == 2:
-            self.im_widget_plot_item.setLabel("bottom", "%s (um)" % proj[0])
-            self.im_widget_plot_item.setLabel("left", "%s (um)" % proj[1])
+        with preview_presenter(self) as workflow:
+            return workflow.projChanged()
 
     def finalizeAcquisition(self):
-        """
-        finalize the acquisition: save the data, add metadata, etc.
-        """
-
-        # self.rect_roi.show()
-        logger.debug("finalizeAcquisition")
-
-        if self.started_normal:
-
-            if self.ui.checkBox_uttmActivate.isChecked() and \
-            self.ui.checkBox_uttm_auto.isChecked():
-                    self.pushButton_uttm_stop_clicked()
-
-            if self._mcs_saving_suppressed:
-                self.completed_acquisition_count += 1
-                self.last_acquisition_completed_at = self._make_status_timestamp()
-                self.last_saved_filename = ""
-                self.last_completed_filename = ""
-                self._pending_program_state_after_stop = self.PROGRAM_STATE_ACQUISITION_DONE
-                self.stop()
-                self.plugin_signals.signal.emit("acquisitionDone")
-                return
-
-            logger.debug(self.mcs_manager.shared_dict)
-            self.last_saved_filename = self.mcs_manager.shared_dict["filenameh5"]
-            self.last_completed_filename = self.last_saved_filename
-            self.completed_acquisition_count += 1
-            self.last_acquisition_completed_at = self._make_status_timestamp()
-
-            h5mgr = H5Manager(self.last_saved_filename, new_file=self.raw_stream_mode)
-
-            comment = self.ui.lineEdit_comment.toPlainText()
-            self.ui.lineEdit_comment.setText("")
-            self.ui.listWidget.addItem(self.last_saved_filename + "   " + comment)
-            logger.debug("saveHDF()")
-
-            h5mgr.metadata_add_initial(comment)
-
-            h5mgr.metadata_add_dict(
-                "configurationSpadFCSmanager",
-                self.mcs_manager.registers_configuration,
-                legacy_name_map=LEGACY_H5_REGISTER_NAME_MAP,
-            )
-
-            h5mgr.metadata_add_dict(
-                "configurationFPGA",
-                self.configurationFPGA_dict,
-                legacy_name_map=LEGACY_H5_REGISTER_NAME_MAP,
-            )
-
-            h5mgr.metadata_add_dict(
-                "configurationGUI",
-                self._gui_config_for_h5(self.getGUI_data()),
-            )
-
-            h5mgr.metadata_add_dict(
-                "configurationGUI_beforeStart",
-                self._gui_config_for_h5(self.configurationGUI_dict_beforeStart),
-            )
-
-            if self.raw_stream_mode:
-                raw_stream_metadata = legacy_raw_stream_metadata(
-                    self.mcs_manager,
-                    spad_channels=self.spad_channels,
-                    clock_base_mhz=self.clock_base,
-                    raw_files=self.raw_stream_output_files,
-                    include_pispad23=detector_uses_pispad23_pipeline(
-                        self.mcs_manager.detector_model
-                    ),
-                )
-                h5mgr.metadata_add_dict(
-                    "rawStreamAcquisition",
-                    raw_stream_metadata,
-                )
-            else:
-                h5mgr.metadata_add_thumbnail(self.im_widget.imageItem)
-            h5mgr.print_keys()
-
-            logger.debug("%s %s", "currentImage_size", self.currentImage_size)
-            logger.debug("%s %s", "currentImage_pos", self.currentImage_pos)
-            logger.debug("%s %s", "currentImage_pixels", self.currentImage_pixels)
-
-            self._pending_program_state_after_stop = (
-                self.PROGRAM_STATE_ACQUISITION_DONE
-            )
-            self.stop()
-
-            if self.started_normal and not self.raw_stream_mode:
-                self.finalizeImage()
-
-            h5mgr.close()
-            if getattr(self, "pispad23_timetagging", None) is not None:
-                try:
-                    self.pispad23_timetagging.preserve_final_metadata(self.last_saved_filename)
-                except Exception:
-                    logger.exception("Could not preserve final MCS metadata beside TDC RAW")
-            self._publish_filename_to_console(self.last_saved_filename)
-
-            if self.ttm_remote_is_up():
-                self.ttm_remote_manager.wait_ttm_filename(self.ui.listWidget.addItem)
-
-            self.ui.pushButton_externalProgram.setEnabled(True)
-            self.plugin_signals.signal.emit(
-                "acquisitionDone %s" % self.last_saved_filename
-            )
+        managed = getattr(self, "_managed_scan", None)
+        if isinstance(managed, ManagedScan):
+            managed.detector_finished()
+            return
+        with acquisition_presenter(self) as workflow:
+            return workflow.finalizeAcquisition()
 
     @staticmethod
     def _gui_config_for_h5(configuration):
@@ -8429,465 +5839,57 @@ Have fun!
             self.ui.lineEdit_ttm_filename.setText(dialog.selectedFiles()[0])
 
     def analog_before_stop(self):
-        """
-        set the analog output to 0V before stopping the acquisition
-        """
-        logger.debug("analog_before_stop()")
-
-        mydict = {}
-        for ch in range(0, 8):
-            if self.ui.checkBox_AnalogOut[ch].isChecked() == True:
-                logger.debug("analog_output_%d_dc_volts set to 0V as requested" % ch)
-                mydict["analog_output_%d_dc_volts" % ch] = 0
-
-        self.setRegistersDict(mydict)
+        with acquisition_presenter(self) as workflow:
+            return workflow.analog_before_stop()
         # time.sleep(0.2)
 
     @trace_action
     def stopAcquisition(self):
-        """
-        stop the acquisition
-        """
-        flare = getattr(self, "flare", None)
-        if flare is not None and flare.selected is True:
-            return flare.stop()
-        logger.debug("stopAcquisition")
-        trigger = getattr(self, "software_trigger", None)
-        if trigger is not None and trigger.active:
-            trigger.before_stop()
-        # Do not infer this from the hardware connection: every acquisition
-        # connects automatically.  Only an explicit click on Keep FPGA On
-        # should preserve the session after a manual or natural stop.
-        keep_fpga_loaded = bool(
-            getattr(
-                self,
-                "_keep_fpga_on_requested",
-                self.ui.pushButton_fpga_connection_cmd.isChecked(),
-            )
-        )
-        reset_error = None
-        try:
-            self.mcs_manager.quick_reset_fpga(
-                timeout=self.FPGA_IDLE_TIMEOUT_SECONDS
-            )
-        except Exception as error:
-            reset_error = error
-        finally:
-            self.mcs_manager.stopPreview()
-            self.timerPreviewImg.stop()
-            logger.debug("self.timerPreviewImg.stop()")
-            if not keep_fpga_loaded:
-                self.mcs_manager.stopFPGA()
-            self.mcs_manager.stopAcquisition(
-                keep_fpga_loaded=keep_fpga_loaded and reset_error is None
-            )
-            self.mcs_manager.stopPreview()
-            self._update_fpga_connection_button()
-
-        if trigger is not None and trigger.active:
-            trigger.finish()
-
-        if reset_error is not None:
-            if keep_fpga_loaded:
-                self.mcs_manager.stopFPGA()
-            raise reset_error
+        with acquisition_presenter(self) as workflow:
+            return workflow.stopAcquisition()
 
     @Slot()
     def stop(self):
-        """
-        stop the acquisition clicked event
-        """
-        plugin_manager = getattr(self, "plugin_manager", None)
-        if plugin_manager is not None and plugin_manager.cancel_run_preparation():
-            return
-        flare = getattr(self, "flare", None)
-        if flare is not None and flare.selected is True:
-            return flare.stop()
-        trigger = getattr(self, "software_trigger", None)
-        if trigger is not None and trigger.active:
-            trigger.before_stop()
-        self._waiting_for_pispad23 = False
-        recorder = getattr(self, "pispad23_timetagging", None)
-        if recorder is not None and self._pending_program_state_after_stop is None:
-            recorder.stop()
-        # A manual stop during the recorder's tail has no MCS workers to stop.
-        if recorder is not None and recorder.active and not (self.started_normal or self.started_preview):
-            return
-        self.analog_before_stop()
-        logger.debug("GUI.Stop")
-
-        if self.ttm_remote_is_up() and not self.do_not_save:
-            self.ttm_remote_manager.stop_ttm_recv()
-
-        if self.started_normal and self._pending_program_state_after_stop is None and self.ui.checkBox_uttmActivate.isChecked() and self.ui.checkBox_uttm_auto.isChecked():
-            self.pushButton_uttm_stop_clicked()
-
-        if self.started_preview:
-            # self.ui.spinBox_nframe.setValue(self.nframe_before_run_preview)
-            # self.ui.spinBox_nframe.setEnabled(1)
-
-            old_lock = self.lockspatialSettingsChanged
-            self.lockspatialSettingsChanged = True
-            self.ui.spinBox_nrepetition.setValue(self.nrepetition_before_run_preview)
-            self.ui.spinBox_nx.setEnabled(1)
-            self.ui.spinBox_ny.setEnabled(1)
-            self.ui.spinBox_nframe.setEnabled(1)
-            self.ui.spinBox_nrepetition.setEnabled(1)
-            self.lockspatialSettingsChanged = old_lock
-
-        # self.rect_roi.show()
-        self.ui.pushButton_previewStart.setEnabled(True)
-        self.ui.pushButton_previewConfiguredRepetitions.setEnabled(True)
-        self.ui.pushButton_acquisitionStart.setEnabled(True)
-        self.ui.pushButton_stop.setEnabled(False)
-        self.ui.pushButton_fpga_connection_cmd.setEnabled(True)
-
-        self.ui.checkBox_fifo_digital.setEnabled(True)
-        self.ui.checkBox_fifo_analog.setEnabled(True)
-        self.ui.checkBox_DFD.setEnabled(True)
-        self.ui.checkBox_uttmActivate.setEnabled(True)
-        self.ui.checkBox_ttmActivate.setEnabled(True)
-
-        try:
-            self.stopAcquisition()
-        finally:
-            plugin_manager = getattr(self, "plugin_manager", None)
-            if plugin_manager is not None:
-                plugin_manager.finish_run()
-
-        # self.timerPreviewImg.stop()
-        self.update()
-        self.repaint()
-
-        self.started_normal = False
-        self.started_preview = False
-        self.ui.label_ETA.setText("--")
-        self.raw_stream_mode = False
-        self.ui.comboBox_detector_model.setEnabled(True)
-        if recorder is not None:
-            self._sync_pispad23_ttm_detector()
-        if recorder is not None and recorder.active:
-            self.ui.pushButton_previewStart.setEnabled(False)
-            self.ui.pushButton_previewConfiguredRepetitions.setEnabled(False)
-            self.ui.pushButton_acquisitionStart.setEnabled(False)
-            self.ui.pushButton_stop.setEnabled(True)
-        next_state = self._pending_program_state_after_stop
-        self._pending_program_state_after_stop = None
-
-        if next_state is None:
-            self._set_program_state(self.PROGRAM_STATE_IDLE, "stopped")
-        else:
-            self._set_program_state(next_state, "acquisition_completed")
-
-    # @Slot()
-    # def connectCmd(self):
-    #     debug("Connect FPGA")
-    #     self.connectFPGA()
-
-    # @Slot()
-    # def Connect(self):
-    #     self.connectFPGA()
+        managed = getattr(self, "_managed_scan", None)
+        if isinstance(managed, ManagedScan):
+            if managed.cancel():
+                self.ui.statusBar.showMessage("Stopping Flare before closing the detector capture.")
+                return
+            self._managed_scan = None
+            self.ui.flare_sync_outputs.setEnabled(True)
+        with acquisition_presenter(self) as workflow:
+            return workflow.stop()
 
     def _software_trigger_can_finalize(self):
-        trigger = getattr(self, "software_trigger", None)
-        return trigger is None or trigger.can_finalize
+        with acquisition_presenter(self) as workflow:
+            return workflow._software_trigger_can_finalize()
 
     def sendCmdRun(self):
-        """
-        send the run command to the FPGA
-        """
-        flare = getattr(self, "flare", None)
-        if flare is not None and flare.selected is True:
-            raise RuntimeError("Flare starts through its acquisition coordinator; NI start pulses are unavailable")
-        # Hold Run until Stop/reset: a host-side True/False pulse can be
-        # shorter than one FPGA control-loop iteration, particularly on reuse.
-        self.setRegistersDict({"start_command": False, "stop_command": False})
-        self.setRegistersDict({"start_command": True})
+        with acquisition_presenter(self) as workflow:
+            return workflow.sendCmdRun()
 
     def sendCmdStop(self):
-        """
-        send the stop command to the FPGA
-        """
-        flare = getattr(self, "flare", None)
-        if flare is not None and flare.selected is True:
-            return flare.stop()
-        self.setRegistersDict({"start_command": False})
-        self.setRegistersDict({"stop_command": True})
+        with acquisition_presenter(self) as workflow:
+            return workflow.sendCmdStop()
 
     def getPreviewImage(self, projection="xy", rgb=False):
-        """
-        get the preview image
-        """
-        flare = getattr(self, "flare", None)
-        if flare is not None and flare.selected is True:
-            return self.currentImage
-        return self.preview_controller.image(
-            self.mcs_manager, self.currentImage, projection, rgb
-        )
+        with preview_presenter(self) as workflow:
+            return workflow.getPreviewImage(projection, rgb)
 
     def getPreviewFlatData(self):
-        """
-        get the preview flat data
-        """
-        return self.preview_controller.flat_data(self.mcs_manager, self.activeFile)
-
-    # def calculateAutoCorrelation(self, temporaldata):
-    #     mu = np.mean(temporaldata)
-    #     if mu != 0:
-    #         result = signal.fftconvolve(temporaldata, temporaldata[::-1])
-    #         return result[result.size // 2 :] / (mu**2) - 1
-    #     else:
-    #         return np.zeros(2)
+        with preview_presenter(self) as workflow:
+            return workflow.getPreviewFlatData()
 
     def getCurrentPreviewImage(self, preview_img=None):
-        """
-        get the current preview image
-        """
-        proj = self.ui.comboBox_view_projection.currentText()
-        ch = self.ui.comboBox_plot_channel.currentText()
-        if preview_img is None:
-            if self.isLifetimeColorChannel(ch) or ch in ("LIFETIME", "QUALITY"):
-                preview_hcl = self.mcs_manager.getPreviewHclImage()
-                if self.isLifetimeColorChannel(ch):
-                    preview_img = preview_hcl
-                elif ch == "LIFETIME":
-                    preview_img = preview_hcl[:, :, 0]
-                else:
-                    preview_img = preview_hcl[:, :, 1]
-                if ch in ("LIFETIME", "QUALITY"):
-                    proj = "xy"
-            elif ch.startswith("RGB"):
-                preview_img = self.getPreviewImage(proj, rgb=True)
-            else:
-                preview_img = self.getPreviewImage(proj)
-        else:
-            preview_img = np.asarray(preview_img)
-
-        currentImage_size = self.currentImage_size
-        currentImage_pos  = self.currentImage_pos
-        currentImage_pixels = self.currentImage_pixels
-
-        if currentImage_size[0] == 0.:
-            currentImage_size[0] = 1e-12
-        if currentImage_size[1] == 0.:
-            currentImage_size[1] = 1e-12
-        if currentImage_size[2] == 0.:
-            currentImage_size[2] = 1e-12
-
-
-        if ch.startswith("RGB") or self.isLifetimeColorChannel(ch):
-            preview_img = np.moveaxis(preview_img, 0, 1)
-            autoLevels = self.autoscale_image
-            autoRange = False
-            pos = (
-                currentImage_pos[0] - currentImage_size[0] / 2.0,
-                currentImage_pos[1] - currentImage_size[1] / 2.0,
-            )
-            scale = (
-                currentImage_size[0] / currentImage_pixels[0],
-                currentImage_size[1] / currentImage_pixels[1],
-            )
-
-        elif proj == "xy":
-            preview_img = preview_img.T
-            autoLevels = self.autoscale_image
-            autoRange = False
-            pos = (
-                currentImage_pos[0] - currentImage_size[0] / 2.0,
-                currentImage_pos[1] - currentImage_size[1] / 2.0,
-            )
-            scale = (
-                currentImage_size[0] / currentImage_pixels[0],
-                currentImage_size[1] / currentImage_pixels[1],
-            )
-
-        elif proj == "yx":
-            autoLevels = self.autoscale_image
-            autoRange = False
-            pos = (
-                currentImage_pos[1] - currentImage_size[1] / 2.0,
-                currentImage_pos[0] - currentImage_size[0] / 2.0,
-            )
-            scale = (
-                currentImage_size[1] / currentImage_pixels[1],
-                currentImage_size[0] / currentImage_pixels[0],
-            )
-
-        elif proj == "zy":
-            preview_img = preview_img.T
-            autoLevels = self.autoscale_image
-            autoRange = False
-            pos = (
-                currentImage_pos[2] - currentImage_size[2] / 2.0,
-                currentImage_pos[1] - currentImage_size[1] / 2.0,
-            )
-            scale = (
-                currentImage_size[2] / currentImage_pixels[2],
-                currentImage_size[1] / currentImage_pixels[1],
-            )
-
-        elif proj == "yz":
-            autoLevels = self.autoscale_image
-            autoRange = False
-            pos = (
-                currentImage_pos[1] - currentImage_size[1] / 2.0,
-                currentImage_pos[2] - currentImage_size[2] / 2.0,
-            )
-            scale = (
-                currentImage_size[1] / currentImage_pixels[1],
-                currentImage_size[2] / currentImage_pixels[2],
-            )
-
-        elif proj == "zx":
-            autoLevels = self.autoscale_image
-            autoRange = False
-            pos = (
-                currentImage_pos[2] - currentImage_size[2] / 2.0,
-                currentImage_pos[0] - currentImage_size[0] / 2.0,
-            )
-            scale = (
-                currentImage_size[2] / currentImage_pixels[2],
-                currentImage_size[0] / currentImage_pixels[0],
-            )
-
-        elif proj == "xz":
-            preview_img = preview_img.T
-            autoLevels = self.autoscale_image
-            autoRange = False
-            pos = (
-                currentImage_pos[0] - currentImage_size[0] / 2.0,
-                currentImage_pos[2] - currentImage_size[2] / 2.0,
-            )
-            scale = (
-                currentImage_size[0] / currentImage_pixels[0],
-                currentImage_size[2] / currentImage_pixels[2],
-            )
-
-        else:  #
-            logger.debug("NOT IMPLEMENTED BOH!!")
-            return
-
-        return (preview_img,
-                ch,
-                autoLevels,
-                autoRange,
-                pos,
-                scale)
+        with preview_presenter(self) as workflow:
+            return workflow.getCurrentPreviewImage(preview_img)
 
     def plotPreviewImage(self, img=None):
-        """
-        plot the preview image
-        """
-        flare = getattr(self, "flare", None)
-        if flare is not None and flare.selected is True:
-            return flare.plot_image(img)
-        if self._current_detector_model() == DETECTOR_PISPAD23_TS_UIMG and img is None:
-            self._plot_pispad23_microimage()
-            return
-        # Keep projection-specific transforms in the GUI layer so the worker can
-        # publish compact shared buffers without duplicating display logic.
-        (preview_img,
-         ch,
-         autoLevels,
-         autoRange,
-         pos,
-         scale) = self.getCurrentPreviewImage(img)
-        if self.isLifetimeColorChannel(ch):
-            preview_hcl = preview_img
-            tcycle_ns = 1e3 / (
-                max(float(self.dfd_cycle_mhz), 1e-12)
-                * max(int(self.mcs_manager.clk_multiplier), 1)
-            )
-            self.updateColorLifetimeShiftControls()
-            h_shift = 0.0
-            if tcycle_ns > 0.0 and self.getLifetimeEstimator() == "circular":
-                h_shift = (
-                    self.ui.doubleSpinBox_delta_tau_ns.value() % tcycle_ns
-                ) / tcycle_ns
-            self.im_widget.setFlimImage(
-                preview_hcl,
-                valid=preview_hcl[:, :, 2],
-                h_display_max=tcycle_ns,
-                h_shift=h_shift,
-                render_mode=self.getLifetimeColorRenderMode(ch),
-                hue_display_range=self.getLifetimeHueDisplayRange(),
-                force_quality_full=self.getLifetimeForceQualityFull(),
-                **self.getLifetimeScalingOptions(),
-                autoLevels=autoLevels,
-                autoRange=autoRange,
-                pos=pos,
-                scale=scale,
-            )
-        elif ch.startswith("RGB"):
-            print(preview_img.shape)
-            self.im_widget.setImage(
-                preview_img,
-                levelMode="rgba",
-                autoLevels=autoLevels,
-                autoRange=autoRange,
-                pos=pos,
-                scale=scale,
-            )
-        elif ch.startswith("Analog"):
-            self.im_widget.setImage(
-                preview_img,
-                autoLevels=autoLevels,
-                levelMode="mono",
-                autoRange=autoRange,
-                pos=pos,
-                scale=scale,
-            )
-        else:
-            self.im_widget.setImage(
-                preview_img,
-                autoLevels=autoLevels,
-                levelMode="mono",
-                autoRange=autoRange,
-                pos=pos,
-                scale=scale,
-            )
+        with preview_presenter(self) as workflow:
+            return workflow.plotPreviewImage(img)
     def plotCurrentImage(self):
-        """
-        plot the current image
-        """
-        logger.debug(self.currentImage.shape)
-        logger.debug("Calculating sum")
-        img = np.sum(
-            self.currentImage, axis=(0, 1, 4)
-        )  # sum over bin, repetition, and frame
-        logger.debug(img.shape)
-        if isinstance(self.selected_channel, int):
-            self.im_widget.setImage(
-                np.moveaxis(img[:, :, self.selected_channel], [0, -1], [-1, 0]),
-                autoLevels=self.autoscale_image,
-                pos=(
-                    self.ui.spinBox_off_x_um.value()
-                    - self.ui.spinBox_range_x.value() / 2.0,
-                    self.ui.spinBox_off_y_um.value()
-                    - self.ui.spinBox_range_y.value() / 2.0,
-                ),
-                scale=(
-                    self.ui.spinBox_range_x.value() / self.ui.spinBox_nx.value(),
-                    self.ui.spinBox_range_y.value() / self.ui.spinBox_ny.value(),
-                ),
-            )
-            logger.debug("%s %s %s", "Total photon [%d]", self.selected_channel, img[:, :, self.selected_channel].sum())
-        elif self.selected_channel == "Sum":
-            self.im_widget.setImage(
-                np.moveaxis(img[:, :, :].sum(axis=-1), [0, -1], [-1, 0]),
-                autoLevels=self.autoscale_image,
-                pos=(
-                    self.ui.spinBox_off_x_um.value()
-                    - self.ui.spinBox_range_x.value() / 2.0,
-                    self.ui.spinBox_off_y_um.value()
-                    - self.ui.spinBox_range_y.value() / 2.0,
-                ),
-                scale=(
-                    self.ui.spinBox_range_x.value() / self.ui.spinBox_nx.value(),
-                    self.ui.spinBox_range_y.value() / self.ui.spinBox_ny.value(),
-                ),
-            )
-            logger.debug("%s %s %s", "Total photon [sum]", self.selected_channel, img[:].sum())
+        with preview_presenter(self) as workflow:
+            return workflow.plotCurrentImage()
 
     @Slot()
     @trace_action
@@ -8898,116 +5900,27 @@ Have fun!
         self.setSelectedChannel(-1)
         # self.plotCurrentImage()
 
-    # @Slot()
-    # def selectISM(self):
-    #     self.setSelectedChannel(-2)
-    #     # self.plotCurrentImage()
-
     @Slot()
     @trace_action
     def SaveConfigurationCmd(self):
-        """
-        save the configuration clicked event
-        """
-        save_options = self._show_save_configuration_menu()
-        if save_options is None:
-            return
-
-        if not save_options["save_gui"]:
-            self.SavePluginConfiguration()
-            return
-
-        self.SaveConfiguration(
-            preserve_default_fov=save_options["preserve_default_fov"],
-            save_plugins=save_options["save_plugins"],
-            plugin_names=list(self.plugin_configuration_files),
-            make_permanent=save_options["make_permanent"],
-        )
+        with configuration_form(self) as workflow:
+            return workflow.SaveConfigurationCmd()
 
     def _show_save_configuration_menu(self):
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Save Configuration")
-
-        layout = QVBoxLayout(dialog)
-
-        save_gui = QCheckBox("Saving GUI configuration", dialog)
-        save_gui.setChecked(True)
-        layout.addWidget(save_gui)
-
-        preserve_default_fov = QCheckBox("Preserving default FOV", dialog)
-        preserve_default_fov.setChecked(True)
-        layout.addWidget(preserve_default_fov)
-
-        save_plugins = QCheckBox("Configuration of plugins", dialog)
-        save_plugins.setChecked(True)
-        layout.addWidget(save_plugins)
-
-        make_permanent = QCheckBox("Make it permanent default configuration", dialog)
-        make_permanent.setChecked(True)
-        layout.addWidget(make_permanent)
-
-        only_plugins_label = QLabel("ONLY plugins configuration will be saved", dialog)
-        only_plugins_label.setWordWrap(True)
-        layout.addWidget(only_plugins_label)
-
-        button_box = QDialogButtonBox(
-            QDialogButtonBox.Ok | QDialogButtonBox.Cancel,
-            dialog,
-        )
-        button_box.accepted.connect(dialog.accept)
-        button_box.rejected.connect(dialog.reject)
-        layout.addWidget(button_box)
-
-        def update_enabled_options():
-            gui_enabled = save_gui.isChecked()
-            preserve_default_fov.setEnabled(gui_enabled)
-            save_plugins.setEnabled(gui_enabled)
-            make_permanent.setEnabled(gui_enabled)
-            only_plugins_label.setVisible(not gui_enabled)
-            if not gui_enabled:
-                save_plugins.setChecked(True)
-
-        save_gui.toggled.connect(lambda _checked: update_enabled_options())
-        update_enabled_options()
-
-        if dialog.exec() != QDialog.Accepted:
-            return None
-
-        return {
-            "save_gui": save_gui.isChecked(),
-            "preserve_default_fov": preserve_default_fov.isChecked(),
-            "save_plugins": save_plugins.isChecked(),
-            "make_permanent": make_permanent.isChecked(),
-        }
+        with configuration_form(self) as workflow:
+            return workflow._show_save_configuration_menu()
 
     def _preserved_default_fov_keys(self):
-        return [
-            "default_offset_x_um",
-            "default_offset_y_um",
-            "default_offset_z_um",
-            "default_range_x",
-            "default_range_y",
-            "default_range_z",
-        ]
+        with configuration_form(self) as workflow:
+            return workflow._preserved_default_fov_keys()
 
     def _load_cfg_payload_if_exists(self, filecfg):
-        if not filecfg or not os.path.exists(filecfg):
-            return {}
-        try:
-            return LegacyConfigurationCodec.load(filecfg)
-        except Exception as error:
-            logger.debug("%s %s %s", "Unable to read existing cfg for preservation", filecfg, repr(error))
-            return {}
+        with configuration_form(self) as workflow:
+            return workflow._load_cfg_payload_if_exists(filecfg)
 
     def _preserve_default_fov_settings(self, configuration, filecfg):
-        previous_configuration = self._load_cfg_payload_if_exists(filecfg)
-        if not previous_configuration:
-            return configuration
-
-        for key in self._preserved_default_fov_keys():
-            if key in previous_configuration:
-                configuration[key] = previous_configuration[key]
-        return configuration
+        with configuration_form(self) as workflow:
+            return workflow._preserve_default_fov_settings(configuration, filecfg)
 
     @Slot()
     def SaveConfiguration(
@@ -9017,115 +5930,19 @@ Have fun!
         plugin_names=None,
         make_permanent=None,
     ):
-        """
-        save the configuration to a .cfg file
-        """
-        filecfg = QFileDialog().getSaveFileName(
-            caption="Save Configuration",
-            filter="Config File (*.cfg)",
-            dir=self.ui.lineEdit_configurationfile.text(),
-        )[0]
-        if filecfg != "":
-            if save_plugins:
-                self._save_plugin_configuration_files(plugin_names)
-
-            configuration = self.configuration_controller.merge_for_save(
-                getattr(self, "_loaded_configuration_payload", {}),
-                self.getGUI_data(),
-            )
-            for name in PISPAD23_TIMETAGGING_CONFIGURATION_KEYS:
-                configuration.pop(name, None)
-            if preserve_default_fov:
-                configuration = self._preserve_default_fov_settings(
-                    configuration,
-                    filecfg,
-                )
-
-            text = LegacyConfigurationCodec.dumps(
-                configuration, encoder=NumpyJSONEncoder
-            )
-            logger.debug(text)
-
-            self.configuration_controller.save(
-                filecfg, configuration, encoder=NumpyJSONEncoder
-            )
-            self.ui.statusBar.showMessage("%s saved." % filecfg, 5000)
-
-            current_folder = QDir.fromNativeSeparators(os.getcwd()) + "/"
-
-            logger.debug(filecfg)
-            logger.debug(current_folder)
-
-            filecfg_nicer = filecfg.replace(current_folder, "")
-            self.ui.lineEdit_configurationfile.setText(filecfg_nicer)
-
-            if make_permanent is True:
-                self.setNewDefaultCfg(filecfg_nicer)
-            elif make_permanent is None:
-                self.ask_to_save_cfg_as_permanent(filecfg_nicer)
+        with configuration_form(self) as workflow:
+            return workflow.SaveConfiguration(preserve_default_fov, save_plugins, plugin_names, make_permanent)
 
     @Slot()
     @trace_action
     def LoadConfigurationCmd(self):
-        """
-        load the configuration clicked event
-        """
-        self.LoadConfiguration()
+        with configuration_form(self) as workflow:
+            return workflow.LoadConfigurationCmd()
 
     @Slot()
     def LoadConfiguration(self, filecfg=""):
-        """
-        load the configuration from a .cfg file
-        """
-        filecfg = filecfg.strip()
-        logger.debug("%s %s %s", "Load_Configuration'", filecfg, "'")
-
-        if filecfg == "":
-            filecfg = QFileDialog.getOpenFileName(
-                self,
-                caption="Load Configuration",
-                filter="Config File (*.cfg)",
-                dir=self.ui.lineEdit_configurationfile.text(),
-            )[0]
-
-            current_folder = QDir.fromNativeSeparators(os.getcwd()) + "/"
-            logger.debug(filecfg)
-            logger.debug(current_folder)
-
-            file_cfg_nicer = filecfg.replace(current_folder, "")
-
-            if file_cfg_nicer.strip() != "":
-                self.ask_to_save_cfg_as_permanent(file_cfg_nicer)
-
-        if filecfg != "":
-            logger.debug("%s %s", "filecfg", filecfg)
-            mydict, _typed_configuration = self.configuration_controller.load(filecfg)
-            if mydict:
-                mydict = dict(mydict)
-                mydict.pop("load_firmware_once", None)
-                mydict.pop("keep_fpga_connected", None)
-                self._loaded_configuration_payload = dict(mydict)
-                logger.debug(mydict)
-                l1 = self.lock_parameters_changed_call
-                l2 = self.lock_range_changing
-
-                self.lock_parameters_changed_call = True
-                self.lock_range_changing = True
-
-                self._loading_configuration_file = filecfg
-                self.setGUI_data(mydict)
-                self._loading_configuration_file = ""
-                self._load_startup_plugins()
-
-                self.lock_parameters_changed_call = l1
-                self.lock_range_changing = l2
-
-                self.updatePixelValueChanged()
-
-                self.ui.statusBar.showMessage(
-                    "%s opened and GUI configuration updated." % filecfg, 5000
-                )
-                self.ui.label_loadedcfg.setText(filecfg)
+        with configuration_form(self) as workflow:
+            return workflow.LoadConfiguration(filecfg)
 
     @Slot()
     @trace_action

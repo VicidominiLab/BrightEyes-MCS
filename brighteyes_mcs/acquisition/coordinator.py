@@ -1,4 +1,4 @@
-"""Stateful application service around the legacy acquisition backend."""
+"""Acquisition lifecycle transitions and terminal backend errors."""
 
 from __future__ import annotations
 

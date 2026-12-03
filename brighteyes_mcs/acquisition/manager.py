@@ -1,11 +1,13 @@
-"""Shared-memory orchestration for FPGA acquisition, preprocessing, and preview."""
+"""Detector resources and acquisition pipeline assembly."""
 
 import numpy as np
-import multiprocessing as mp
+from .scientific_state import ScientificState
+import threading
+from .word_stream import WordStream
+from .raw_recording import RawRecording, prefix as raw_prefix
+from .processing_requests import ProcessingState
 import re
 import time
-
-# from PySide6.QtCore import QObject
 
 from brighteyes_mcs.logging_setup import data_debug_enabled, logger
 from ..hardware.tag_clock import MCSV2_1_TAG_DEFAULTS, normalize_tag_registers
@@ -26,7 +28,7 @@ from ..acquisition import (
     AcquisitionStorage,
     PreviewRepository,
     ProcessSupervisor,
-    SharedMemoryRegistry,
+    PreviewArrays,
 )
 
 
@@ -37,12 +39,9 @@ PISPAD23_NIFPGA_DIMENSION_OFFSETS = {
 }
 
 
-def create_i64_counter(initial_value=0):
-    return mp.Value("q", int(initial_value))
-
 
 def FpgaHandle(*args, **kwargs):
-    """Load NI bindings only when the legacy connection path requests a handle."""
+    """Load NI bindings only when a connection requests a handle."""
     from ..hardware.fpga import FpgaHandle as NiFpgaHandle
     return NiFpgaHandle(*args, **kwargs)
 
@@ -59,69 +58,20 @@ def _pispad23_nifpga_dimension_registers(registers, detector_model, direction=1)
 
 
 class McsManager():
-    """
-    Manages BrightEyes-MCS detector control, data acquisition, and processing.
+    """Own detector resources and assemble acquisition workers.
 
-    Attributes:
-        spad_channels (int): Number of SPAD channels.
-        spad_detector_dim (int): Dimension of the SPAD detector.
-        niAddr (str): NI address.
-        bitfile (str): Path to the bitfile.
-        timeout_fifos (float): Timeout for the FIFOs.
-        fpga_handle (FpgaHandle): Handle for the FPGA.
-        shared_arrays_ready (bool): Flag indicating if shared arrays are ready.
-        mp_manager (multiprocessing.Manager): Manager for multiprocessing.
-        initial_registers_dict (dict): Dictionary for ultra configuration.
-        shared_dict (dict): Shared dictionary for multiprocessing.
-        default_configuration (dict): Default configuration for the registers.
-        requested_fifo_depth (int): Requested FPGA FIFO depth.
-        actual_fifo_depth (int): Configured FPGA FIFO depth reported by the driver.
-        timebins_per_pixel (int): Number of time bins per pixel.
-        time_resolution (float): Time resolution.
-        dim_x (int): Number of pixels in x dimension.
-        dim_y (int): Number of pixels in y dimension.
-        dim_z (int): Number of frames.
-        dim_rep (int): Number of repetitions.
-        previewProcess (AcquisitionLoopProcess): Process for previewing data.
-        expected_words_data_digital (int): Expected raw data.
-        expected_words_data_per_frame_digital (int): Expected raw data per frame.
-        registers_configuration (dict): Configuration of the registers.
-        shared_memory_buffer (MemorySharedNumpyArray): Shared memory buffer.
-        shared_image_xy (MemorySharedNumpyArray): Shared image in xy plane.
-        shared_fingerprint (MemorySharedNumpyArray): Shared fingerprint data.
-        shared_fingerprint_mask (MemorySharedNumpyArray): Shared fingerprint mask.
-        is_connected (bool): Flag indicating if connected to FPGA.
-        fifo_chuck_size_digital (int): Size of the FIF O chuck.
-        fifo_chuck_size_analog (int): Size of the FIFO chuck.
-        acquisition_done_event (multiprocessing.Event): Event for acquisition done.
-        acquisition_almost_done_event (multiprocessing.Event): Event for acquisition almost done.
-        acquisition_run_event (multiprocessing.Event): Event for acquisition run.
-        acquisition_stop_event (multiprocessing.Event): Event for acquisition stop.
-        do_not_save_event (multiprocessing.Event): Event for activating preview.
-        autocorrelation_maxx (int): Maximum value for autocorrelation.
-        trace_bins (int): Number of time-trace bins.
-        trace_sample_per_bins (int): Number of words per time-trace bin.
-        preview_buffer_capacity_samples (int): Preview buffer capacity in samples.
-        fifo_prebuffer_length (int): Number of FIFO values accumulated before dispatch.
-        activated_fifos_list (list): List of activated FIFOs.
-        dfd_enable (bool): Flag for DFD activation.
-        snake_walk_xy (bool): Flag for snake walk mode on xy.
-        snake_walk_z (bool): Flag for snake walk mode on z.
-        clk_multiplier (int): DFD Laser Clk multiplier = decimation on the time dimension
-        dfd_shift (int): DFD bin to shift
-        compensation_delay_for_snake (int): Pixel delay compensation used with snake walk.
-        use_rust_fifo (bool): Flag for using Rust FIFO.
-        debug (bool): Debug flag.
+    The coordinator owns lifecycle transitions, ProcessSupervisor owns process
+    handles, AcquisitionStorage owns the writer service, and PreviewRepository
+    owns GUI caches. Scientific arrays and progress belong to the worker.
+    Startup settings are a local configuration builder, not shared live state.
     """
     def __init__(self, filename="bitfiles/MyBitfileUSB.lvbitx", address="RIO0", spad_channels=25, clock_base=40):
         """
         Constructor of the class of McsManager
         """
         super().__init__()
-        # def __init__(self, filename="C:/Users/madonato/PycharmProjects/pyspad-fcs/bitfiles/laser_wait4.lvbitx", address="RIO0"):
         self.spad_channels = spad_channels
         self.spad_detector_dim = int(np.sqrt(self.spad_channels))
-        # self.activate_rgb = False
 
         self.niAddr = address
         self.bitfile = filename
@@ -129,20 +79,12 @@ class McsManager():
         self.bitfile2 = ""
         self.clock_base = clock_base
         self.timeout_fifos = 0.5e6
-        # self.fifo = None
-        # self.nifpga_session = None
         self.fpga_handle = None
         self.shared_arrays_ready = False
 
-        self.mp_manager = mp.Manager()
-
-        # self.initial_registers_dict = UltraDict({}, shared_lock=True, full_dump_size=10000)
-        # self.shared_dict = UltraDict(
-        #     {}, shared_lock=True, full_dump_size=10000
-        # )  # self.mp_manager.dict()
-
-        self.initial_registers_dict = self.mp_manager.dict()
-        self.shared_dict = self.mp_manager.dict()
+        self.startup_settings = {}  # Coordinator-local startup configuration only.
+        self.scientific_state = ScientificState()
+        self.processing_state = ProcessingState()
 
         self.default_configuration = {
             "shutter_enable": None,
@@ -194,18 +136,13 @@ class McsManager():
         self.dim_z = 0
         self.dim_rep = 0
         self.software_trigger_session = None
-        # self.acquisitionThread = Thread()
         self.previewProcess = None  # mp.Process()
         self.dataProcess = None
         self.expected_words_data_digital = 0
         self.expected_words_data_analog = 0
         self.expected_words_data_per_frame_digital = 0
         self.expected_words_data_per_frame_analog = 0
-        # self.dataCounts = None
         self.registers_configuration = {}
-        # self.raw_data_buffer = None
-        # self.default_destination_folder = ""
-        # self.previewEnabled = False
 
         self.shared_memory_buffer = None
         self.shared_image_xy = None
@@ -220,11 +157,11 @@ class McsManager():
         self.fifo_chuck_size_digital = 10
         self.fifo_chuck_size_analog = 10
 
-        self.acquisition_done_event = mp.Event()
-        self.acquisition_almost_done_event = mp.Event()
-        self.acquisition_run_event = mp.Event()
-        self.acquisition_stop_event = mp.Event()
-        self.do_not_save_event = mp.Event()
+        self.acquisition_done_event = threading.Event()
+        self.acquisition_almost_done_event = threading.Event()
+        self.acquisition_run_event = threading.Event()
+        self.acquisition_stop_event = threading.Event()
+        self.do_not_save_event = threading.Event()
 
         self.autocorrelation_maxx = 20
 
@@ -246,7 +183,6 @@ class McsManager():
         self.clk_multiplier = 1
         self.dfd_shift = 0
         self.compensation_delay_for_snake = 0
-        self.compensation_delay_for_snake_shared = None
 
         self.use_rust_fifo = True
         self.detector_model = DETECTOR_SPAD_ARRAY
@@ -255,17 +191,18 @@ class McsManager():
 
         self.debug = data_debug_enabled()
         self.h5_manager_process = None
-        self.h5_command_queue = None
-        self.h5_response_queue = None
+        self.h5_service = None
         self.raw_stream_mode = False
         self.raw_output_files = {}
         self.raw_writer_process = None
+        self.raw_recording = None
+        self.raw_writer_exitcode = None
         self.detector_pipeline = create_detector_pipeline(self.detector_model)
         self.detector_receiver_queue = None
         self.detector_receiver_process = None
         self.detector_receiver_start_event = None
         self.filenameh5 = ""
-        self.shared_memory_registry = SharedMemoryRegistry()
+        self.preview_arrays = PreviewArrays()
         self.preview_repository = PreviewRepository()
         self.process_supervisor = ProcessSupervisor()
         self.acquisition_storage = AcquisitionStorage()
@@ -338,6 +275,7 @@ class McsManager():
         """
         logger.debug("%s %s", "activate_show_preview", enable)
         self.activate_show_preview = enable
+        self.processing_state.requested.configure(show_preview=bool(enable))
 
     def setActivatedFifo(self, fifos_list):
         """
@@ -365,24 +303,32 @@ class McsManager():
         Reset the acquisition done event
         """
         self.acquisition_done_event.clear()
+        self._done_observed_revision = self.scientific_state.progress.revision
 
     def acquisition_almost_done_reset(self):
         """
         Reset the acquisition almost done event
         """
         self.acquisition_almost_done_event.clear()
+        self._draining_observed_revision = self.scientific_state.progress.revision
 
     def acquisition_is_done(self):
         """
         Check if the acquisition is done
         """
-        return self.acquisition_done_event.is_set()
+        if self.raw_stream_mode and self.raw_recording is not None:
+            return self.raw_recording.progress.done
+        return (self.scientific_state.progress.done and self.scientific_state.progress.revision >
+                getattr(self, "_done_observed_revision", -1))
 
     def acquisition_is_almost_done(self):
         """
         Check if the acquisition is almost done
         """
-        return self.acquisition_almost_done_event.is_set()
+        if self.raw_stream_mode and self.raw_recording is not None:
+            return self.raw_recording.progress.done
+        return (self.scientific_state.progress.draining and self.scientific_state.progress.revision >
+                getattr(self, "_draining_observed_revision", -1))
 
 
     def set_do_not_save(self, active=True):
@@ -416,9 +362,6 @@ class McsManager():
         """
         logger.debug("%s %s", "set_activate_snake_walk_z() set to ", activate)
         self.snake_walk_z = activate
-
-    # def set_default_destination_folder(self, folder=""):
-    #     self.default_destination_folder = folder
 
     def set_bit_file(self, bitfile=""):
         """
@@ -459,8 +402,6 @@ class McsManager():
         logger.debug("%s %s", "requested_fifo_depth", requested_fifo_depth)
         self.requested_fifo_depth = requested_fifo_depth
 
-    def set_requested_depth(self, requested_depth):
-        self.set_requested_fifo_depth(requested_depth)
 
     def set_preview_buffer_capacity_samples(self, preview_buffer_capacity_samples):
         """
@@ -469,17 +410,13 @@ class McsManager():
         logger.debug("%s %s", "preview_buffer_capacity_samples", preview_buffer_capacity_samples)
         self.preview_buffer_capacity_samples = preview_buffer_capacity_samples
 
-    def set_preview_buffer_size_in_sample(self, preview_buffer_size_in_sample):
-        self.set_preview_buffer_capacity_samples(preview_buffer_size_in_sample)
-
     def set_fifo_prebuffer_length(self, fifo_prebuffer_length):
         """
         Set the FIFO prebuffer length.
         """
         self.fifo_prebuffer_length = fifo_prebuffer_length
 
-    def set_len_fifo_prebuffer(self, len_fifo_prebuffer):
-        self.set_fifo_prebuffer_length(len_fifo_prebuffer)
+
 
     def set_timeout_fifos(self, timeout):
         """
@@ -514,15 +451,12 @@ class McsManager():
             self.detector_model,
         )
         nifpga_fifos = list_fifos if detector_uses_nifpga_fifo(self.detector_model) else []
-        # self.nifpga_session = nifpga.Session(self.bitfile, self.niAddr)
         try:
             self.fpga_handle = FpgaHandle(
                 bitfile=self.bitfile,
                 ni_address=self.niAddr,
-                mp_manager=self.mp_manager,
                 requested_fifo_depth=self.requested_fifo_depth,
                 list_fifos=nifpga_fifos,
-                initial_registers_dict=self.initial_registers_dict,
                 debug=self.debug,
                 use_rust_fifo=self.use_rust_fifo,
                 timeout_fifos=self.timeout_fifos,
@@ -567,7 +501,7 @@ class McsManager():
         """
         Set the fingerprint mask
         """
-        self.shared_fingerprint_mask.get_numpy_handle()[:] = np.copy(fingerprint_mask)
+        self.processing_state.requested.configure_mask(fingerprint_mask)
 
     def set_use_rust_fifo(self, value=True):
         """
@@ -580,18 +514,11 @@ class McsManager():
         Select which detector provides raw acquisition data.
         """
         self.detector_model = normalize_detector_model(detector_model)
-        self.shared_dict["detector_model"] = self.detector_model
+        self.startup_settings["detector_model"] = self.detector_model
         self.detector_pipeline = create_detector_pipeline(self.detector_model)
         if self.fpga_handle is not None:
             self.fpga_handle.set_detector_model(self.detector_model)
 
-    def set_pispad23_connection(self, host="127.0.0.1", port=9997):
-        self.pispad23_host = str(host or "127.0.0.1")
-        self.pispad23_port = int(port or 9997)
-        self.shared_dict["pispad23_host"] = self.pispad23_host
-        self.shared_dict["pispad23_port"] = self.pispad23_port
-        self.shared_dict["pispad23_greeting_raw"] = ""
-        self.shared_dict["pispad23_greeting_decoded"] = ""
 
     def set_raw_stream_mode(self, enabled=False):
         """
@@ -613,8 +540,15 @@ class McsManager():
         """
         Run the FPGA, start the data process, the preview process and run the FPGA handle class
         """
+        for role, process in (("RAW writer", self.raw_writer_process),
+                              ("scientific worker", self.previewProcess),
+                              ("preprocessing worker", self.dataProcess)):
+            if process is not None and process.is_alive():
+                raise RuntimeError(f"Stop the {role} before starting a new acquisition")
         if detector_uses_flare(self.detector_model):
             raise RuntimeError("Flare acquisition uses FlareAcquisition, not NI workers")
+        if self.fpga_handle is None and not detector_uses_pispad23(self.detector_model):
+            raise RuntimeError("The selected acquisition requires an FPGA session")
         if self.raw_stream_mode and detector_uses_pispad23(self.detector_model):
             raise ValueError("PI acquisition uses its RAW/HDF5 recording controls, not SPAD raw-stream mode")
         do_not_save = self.do_not_save_event.is_set()
@@ -628,16 +562,28 @@ class McsManager():
         logger.debug("mcs_manager.registers_configuration")
         logger.debug("%s %s", "mcs_manager.expected_words_data_digital", self.expected_words_data_digital)
 
+        self._prepare_pipeline_transport()
+        self._prepare_pipeline_storage(do_not_save)
+        self._create_preprocessor()
+        self._bind_scientific_worker()
+        self._configure_scientific_startup()
+        self._create_scientific_worker(do_not_save)
+        self._start_pipeline_workers()
+
+    def _prepare_pipeline_transport(self):
         self.detector_pipeline = create_detector_pipeline(self.detector_model)
         nifpga_fifos = (
             self.activated_fifos_list
             if detector_uses_nifpga_fifo(self.detector_model)
             else []
         )
-        self.fpga_handle.set_list_fifos_to_read_continously(nifpga_fifos)
+        if self.fpga_handle is not None:
+            self.fpga_handle.set_list_fifos_to_read_continously(nifpga_fifos)
+        if nifpga_fifos:
+            self.fpga_handle.configuration["fifo_session"].begin_epoch(nifpga_fifos)
 
         if not self.raw_stream_mode:
-            preview_arrays = self.shared_memory_registry.allocate_preview(
+            preview_arrays = self.preview_arrays.allocate_preview(
                 dim_x=self.dim_x,
                 dim_y=self.dim_y,
                 dim_z=self.dim_z,
@@ -647,66 +593,44 @@ class McsManager():
                 dfd_bins=self.DFD_nbins,
             )
         else:
-            preview_arrays = self.shared_memory_registry.disabled_preview()
+            preview_arrays = self.preview_arrays.disabled_preview()
         for name, value in preview_arrays.items():
             setattr(self, name, value)
         self.preview_repository.bind(preview_arrays)
-        # self.shared_index = mp.Value("i",0)
-        # , self.dim_z
+        if not self.raw_stream_mode:
+            from .scientific_preview import ScientificPreview
+            previous_preview = getattr(self, "scientific_preview", None)
+            if previous_preview is not None:
+                previous_preview.close()
+            self.scientific_preview = ScientificPreview(preview_arrays)
+            self.preview_repository.channel = self.scientific_preview
+        self.data_streams = {} if self.raw_stream_mode else {"stream_out_main": WordStream(),
+                           "stream_out_aux": WordStream()}
 
-        # self.data_queue = {"stream_out_main":       CircularSharedBuffer(size=1024*1024*128, dtype=np.uint64), # mp.Queue(),
-        #                    "stream_out_aux": CircularSharedBuffer(size=1024*1024*128, dtype=np.uint64), # mp.Queue()}
-        #                   }
 
-        self.data_queue = {"stream_out_main":  mp.Queue(),
-                           "stream_out_aux": mp.Queue()
-                           }
-
-
-        self.loc_acquired = {"stream_out_main": mp.Value("q"), "stream_out_aux": mp.Value("q")}
-
-        self.last_preprocessed_len = {
-            "stream_out_main": mp.Value("q"),
-            "stream_out_aux": mp.Value("q"),
-        }
-
-        self.loc_previewed = {"stream_out_main": mp.Value("q"), "stream_out_aux": mp.Value("q")}
-
-        self.dtype_data_queue = {
-            "stream_out_main": np.uint64,
-            # "stream_out_main": np.uint64,
-            "stream_out_aux": np.uint64,
-        }
-        self.detector_receiver_start_event = mp.Event()
+        previous_state = self.scientific_state
+        self.scientific_state = ScientificState()
+        previous_state.close()
+        self._done_observed_revision = self._draining_observed_revision = -1
+        self.detector_receiver_start_event = None
         self.detector_receiver_queue = self.detector_pipeline.make_receiver_queue(self)
 
-        self.number_of_threads_h5 = mp.Value("i", 0)
+    def _prepare_pipeline_storage(self, do_not_save):
         if not do_not_save and not self.raw_stream_mode and self.detector_model != DETECTOR_DISABLED:
             (
-                self.h5_command_queue,
-                self.h5_response_queue,
+                self.h5_service,
                 self.h5_manager_process,
-            ) = self.acquisition_storage.start(self.number_of_threads_h5)
+            ) = self.acquisition_storage.start()
         else:
             (
-                self.h5_command_queue,
-                self.h5_response_queue,
+                self.h5_service,
                 self.h5_manager_process,
             ) = self.acquisition_storage.disabled()
 
-        self.trace_pos = mp.Value("i", 0) if not self.raw_stream_mode else None
+    def _create_preprocessor(self):
 
-        # self.acquisitionThread = AcquireFIFOinBackground(self.queue,
-        #                                                  self.fifo)
 
-        self.compensation_delay_for_snake_shared = (
-            mp.Value("i", int(self.compensation_delay_for_snake))
-            if not self.raw_stream_mode
-            else None
-        )
 
-        # The preprocessing worker repacks FIFO chunks into arrays that are
-        # cheaper for the acquisition loop to consume repeatedly.
         if not self.raw_stream_mode:
             self.dataProcess = self.detector_pipeline.make_data_preprocess(
                 self,
@@ -719,81 +643,82 @@ class McsManager():
         else:
             self.dataProcess = None
 
+    def _bind_scientific_worker(self):
         self.shared_objects = {
+            "preview_channel": None if self.raw_stream_mode else self.scientific_preview,
+            "scientific_state": self.scientific_state,
+            "processing_requests": self.processing_state.requested,
             "activated_fifos_list": self.activated_fifos_list,
-            "loc_acquired": self.loc_acquired,
-            "loc_previewed": self.loc_previewed,
-            "shared_image_xy_rgb": self.shared_image_xy_rgb,
-            "shared_image_xy_hcl": self.shared_image_xy_hcl,
-            "shared_image_xy": self.shared_image_xy,
-            "shared_image_xz": self.shared_image_xz,
-            "shared_image_zy": self.shared_image_zy,
-            "shared_fingerprint": self.shared_fingerprint,
-            "shared_autocorrelation": self.shared_autocorrelation,
-            "shared_trace": self.shared_trace,
-            "shared_trace_dfd": self.shared_trace_dfd,
-            "shared_fingerprint_mask": self.shared_fingerprint_mask,
-            "number_of_threads_h5": self.number_of_threads_h5,
             "autocorrelation_maxx": self.autocorrelation_maxx,
             "trace_bins": self.trace_bins,
             "trace_sample_per_bins": self.trace_sample_per_bins,
-            "trace_pos": self.trace_pos,
-            "compensation_delay_for_snake": self.compensation_delay_for_snake_shared,
-            "h5_command_queue": self.h5_command_queue,
-            "h5_response_queue": self.h5_response_queue,
+            "storage_service": self.h5_service,
         }
 
-        self.shared_dict["shape"] = [self.dim_x, self.dim_y, self.dim_z]
-        self.shared_dict["spad_channels"] = self.spad_channels
-        self.shared_dict["timebins_per_pixel"] = self.timebins_per_pixel
-        self.shared_dict["circ_repetition"] = self.circ_repetition
-        self.shared_dict["circ_points"] = self.circ_points
-        self.shared_dict["time_resolution"] = self.time_resolution
-        self.shared_dict["expected_words_data_digital"] = self.expected_words_data_digital
-        self.shared_dict["expected_words_data_analog"] = self.expected_words_data_analog
-        self.shared_dict["expected_words_data_per_frame_digital"] = self.expected_words_data_per_frame_digital
-        self.shared_dict["expected_words_data_per_frame_analog"] = self.expected_words_data_per_frame_analog
-        self.shared_dict["filenameh5"] = self.filenameh5
-        self.shared_dict["DFD_nbins"] = self.DFD_nbins
-        self.shared_dict["dfd_cycle_mhz"] = self.dfd_cycle_mhz
-        self.shared_dict["raw_output_files"] = dict(self.raw_output_files)
-        self.shared_dict["detector_model"] = self.detector_model
-        trigger = self.software_trigger_session
-        self.shared_dict["software_trigger_enabled"] = trigger is not None
-        self.shared_dict["software_trigger_preview"] = bool(trigger and trigger.preview)
-        if trigger is not None:
-            self.shared_dict["software_trigger_receiver_ready"] = 0
-            self.shared_dict["software_trigger_worker_ready"] = False
-            for fifo in self.activated_fifos_list:
-                self.shared_dict[f"software_trigger_frames_{fifo}"] = 0
+    def _configure_scientific_startup(self):
+        if not self.raw_stream_mode:
+            self.startup_settings["shape"] = [self.dim_x, self.dim_y, self.dim_z]
+            self.startup_settings["spad_channels"] = self.spad_channels
+            self.startup_settings["timebins_per_pixel"] = self.timebins_per_pixel
+            self.startup_settings["circ_repetition"] = self.circ_repetition
+            self.startup_settings["circ_points"] = self.circ_points
+            self.startup_settings["time_resolution"] = self.time_resolution
+            self.startup_settings["expected_words_data_digital"] = self.expected_words_data_digital
+            self.startup_settings["expected_words_data_analog"] = self.expected_words_data_analog
+            self.startup_settings["expected_words_data_per_frame_digital"] = self.expected_words_data_per_frame_digital
+            self.startup_settings["expected_words_data_per_frame_analog"] = self.expected_words_data_per_frame_analog
+            self.startup_settings["filenameh5"] = self.filenameh5
+            self.startup_settings["DFD_nbins"] = self.DFD_nbins
+            self.startup_settings["dfd_cycle_mhz"] = self.dfd_cycle_mhz
+            self.startup_settings["raw_output_files"] = dict(self.raw_output_files)
+            self.startup_settings["detector_model"] = self.detector_model
+            trigger = self.software_trigger_session
+            self.startup_settings["software_trigger_enabled"] = trigger is not None
+            self.startup_settings["software_trigger_preview"] = bool(trigger and trigger.preview)
+            if trigger is not None:
+                self.startup_settings["software_trigger_receiver_ready"] = 0
+                self.startup_settings["software_trigger_worker_ready"] = False
+                for fifo in self.activated_fifos_list:
+                    self.startup_settings[f"software_trigger_frames_{fifo}"] = 0
 
-        logger.debug("%s %s", "self.activate_show_preview", self.activate_show_preview)
-        self.shared_dict.update(
-            {
-                "activate_show_preview": self.activate_show_preview,
-                "current_z_analog": 0,
-                "current_rep_analog": 0,
-                "current_z_digital": 0,
-                "current_rep_digital": 0,
-                "total_photon": 0,
-                "stream_out_main_status": 0,
-                "stream_out_aux_status": 0,
-                "preview_buffer_capacity_samples": self.preview_buffer_capacity_samples,
-                "last_packet_size": 0,
-                "dfd_enable": self.dfd_enable,
-                "DFD_nBins": self.DFD_nbins,
-                "dfd_peak_idx": -1,
-                "snake_walk_xy": self.snake_walk_xy,
-                "snake_walk_z": self.snake_walk_z,
-                "clk_multiplier": self.clk_multiplier,
-                "dfd_cycle_mhz": self.dfd_cycle_mhz,
-                "dfd_shift": self.dfd_shift,
-                "raw_stream_mode": self.raw_stream_mode,
-            }
-        )
+            logger.debug("%s %s", "self.activate_show_preview", self.activate_show_preview)
+            self.startup_settings.update(
+                {
+                    "current_z_analog": 0,
+                    "current_rep_analog": 0,
+                    "current_z_digital": 0,
+                    "current_rep_digital": 0,
+                    "total_photon": 0,
+                    "stream_out_main_status": 0,
+                    "stream_out_aux_status": 0,
+                    "preview_buffer_capacity_samples": self.preview_buffer_capacity_samples,
+                    "last_packet_size": 0,
+                    "dfd_enable": self.dfd_enable,
+                    "DFD_nBins": self.DFD_nbins,
+                    "snake_walk_xy": self.snake_walk_xy,
+                    "snake_walk_z": self.snake_walk_z,
+                    "clk_multiplier": self.clk_multiplier,
+                    "dfd_cycle_mhz": self.dfd_cycle_mhz,
+                    "dfd_shift": self.dfd_shift,
+                    "raw_stream_mode": self.raw_stream_mode,
+                }
+            )
 
+    def _create_scientific_worker(self, do_not_save):
         if self.raw_stream_mode:
             logger.debug("self.raw_writer_process()")
+            previous = self.raw_recording
+            if self.detector_model == DETECTOR_DISABLED:
+                self.raw_recording = None
+            else:
+                self.raw_recording = RawRecording(active_fifos=self.activated_fifos_list,
+                    paths=self.raw_output_files,
+                    expected_words={name: int(self.getExpectedFifoElements(name)) for name in self.activated_fifos_list},
+                    frame_words={name: int(self.getExpectedFifoElementsPerFrame(name)) for name in self.activated_fifos_list},
+                    z_frames=int(self.dim_z))
+            self.raw_writer_exitcode = None
+            if previous is not None:
+                previous.close()
             self.raw_writer_process = self.detector_pipeline.make_raw_stream_writer(
                 self,
                 self.detector_receiver_queue,
@@ -821,6 +746,7 @@ class McsManager():
             self.detector_receiver_process.daemon = True
             self.process_supervisor.register("receiver", self.detector_receiver_process)
 
+    def _start_pipeline_workers(self):
         self.shared_arrays_ready = not self.raw_stream_mode
         if self.detector_receiver_process is not None:
             logger.debug("self.detector_receiver_process.start()")
@@ -832,10 +758,8 @@ class McsManager():
             self.process_supervisor.start("raw_writer")
         else:
             self.process_supervisor.start("preview")
-        # self.nifpga_session.run()
-        self.fpga_handle.runfpga()
-        if self.detector_receiver_start_event is not None:
-            self.detector_receiver_start_event.set()
+        if self.fpga_handle is not None:
+            self.fpga_handle.runfpga()
 
     def previewProcess_isAlive(self):
         """
@@ -878,7 +802,6 @@ class McsManager():
             if myconf[i] is not None:
                 # debug(i, myconf[i])
                 register_set += "%s %s " % (i, myconf[i])
-                # self.nifpga_session.registers[i].write(myconf[i])
                 if self.is_connected:
                     self.fpga_handle.register_write_checked(i, nifpga_conf[i])
                 temp_dict[i] = myconf[i]
@@ -979,12 +902,10 @@ class McsManager():
             logger.debug("update_chuck self.spad_channels == 49")
 
 
-        self.fpga_handle.set_fifo_chuck_size_digital(self.fifo_chuck_size_digital)
-        self.fpga_handle.set_fifo_chuck_size_analog(self.fifo_chuck_size_analog)
-        self.fpga_handle.set_expected_words_data_digital(self.expected_words_data_digital)
-        self.fpga_handle.set_expected_words_data_analog(self.expected_words_data_analog)
+        if self.fpga_handle is not None:
+            self.fpga_handle.set_fifo_chuck_size_digital(self.fifo_chuck_size_digital)
+            self.fpga_handle.set_fifo_chuck_size_analog(self.fifo_chuck_size_analog)
 
-        # self.fpga_handle.set_expected_words_data_digital(self.expected_words_data_per_frame_digital)
 
         logger.debug("%s %s %s", "Updated expected_words_data_digital and fifo_chuck_size_digital", self.expected_words_data_digital, self.fifo_chuck_size_digital)
 
@@ -997,7 +918,9 @@ class McsManager():
         """
         if fifo_name==None:
             logger.debug("BUG: getCurrentPreviewElement(None)")
-        return self.loc_previewed[fifo_name].value * 2
+        if self.raw_stream_mode and self.raw_recording is not None:
+            return getattr(self.raw_recording.progress, raw_prefix(fifo_name)+"_words")
+        return getattr(self.scientific_state.progress, raw_prefix(fifo_name)+"_samples") * (8 if self.spad_channels == 49 and fifo_name == "stream_out_main" else 2 if fifo_name == "stream_out_main" else 1)
 
     def getCurrentAcquistionElement(self, fifo_name=None):
         """
@@ -1005,7 +928,9 @@ class McsManager():
         """
         if fifo_name==None:
             logger.debug("BUG: getCurrentAcquistionElement(None)")
-        return self.loc_acquired[fifo_name].value
+        if self.raw_stream_mode and self.raw_recording is not None:
+            return getattr(self.raw_recording.progress, raw_prefix(fifo_name)+"_words")
+        return getattr(self.scientific_state.preprocessing, raw_prefix(fifo_name)+"_words")
 
     def getLastPreprocessedLen(self, fifo_name=None):
         """
@@ -1013,7 +938,9 @@ class McsManager():
         """
         if fifo_name==None:
             logger.debug("BUG: getLastPreprocessedLen(None)")
-        return self.last_preprocessed_len[fifo_name]
+        if self.raw_stream_mode and self.raw_recording is not None:
+            return getattr(self.raw_recording.progress, raw_prefix(fifo_name)+"_last_words")
+        return getattr(self.scientific_state.preprocessing, raw_prefix(fifo_name)+"_last_words")
 
     def getExpectedFifoElements(self, fifo_name=None):
         """
@@ -1072,6 +999,10 @@ class McsManager():
         if not self.is_connected or self.fpga_handle is None:
             raise RuntimeError("The FPGA is not connected.")
 
+        process = getattr(self.fpga_handle, "fpga_handle_process", None)
+        if process is not None and not process.is_alive():
+            raise RuntimeError("The NI control process exited; acquisition must be restarted")
+
         registers = self.fpga_handle.register_read(("debug_scan_fsm_status",))
         if "debug_scan_fsm_status" not in registers:
             raise RuntimeError("The FPGA watchdog register did not return a value.")
@@ -1120,11 +1051,18 @@ class McsManager():
         Stop the preview
         """
         logger.debug("myfpga.stopPreview()")
+        if self.fpga_handle is not None:
+            session = self.fpga_handle.configuration.get("fifo_session")
+            if session is not None:
+                session.pause()
+        for stream in getattr(self, "data_streams", {}).values():
+            stream.cancel()
         if self.raw_stream_mode:
             if self.raw_writer_process is not None:
                 if self.process_supervisor.get("raw_writer") is None:
                     self.process_supervisor.register("raw_writer", self.raw_writer_process)
                 self.process_supervisor.stop("raw_writer", timeout=5)
+                self.raw_writer_exitcode = self.raw_writer_process.exitcode
                 self.raw_writer_process = None
         elif self.previewProcess is not None:
             if self.process_supervisor.get("preview") is None:
@@ -1133,40 +1071,44 @@ class McsManager():
         self._stop_detector_receiver()
         self.acquisition_storage.stop(timeout=2)
         self.h5_manager_process = None
-        self.h5_command_queue = None
-        self.h5_response_queue = None
+        self.h5_service = None
         logger.debug("self.previewThread.join() done")
 
     def get_current_z(self, fifo="stream_out_main"):
         """
         Get the current z
         """
+        if self.raw_stream_mode and self.raw_recording is not None:
+            return getattr(self.raw_recording.progress, raw_prefix(fifo)+"_z")
         if fifo=="stream_out_main":
-            return self.shared_dict["current_z_digital"]
+            return self.scientific_state.progress.current_z_digital
         if fifo=="stream_out_aux":
-            return self.shared_dict["current_z_analog"]
+            return self.scientific_state.progress.current_z_analog
 
     def get_current_rep(self, fifo="stream_out_main"):
         """
         Get the current repetition
         """
+        if self.raw_stream_mode and self.raw_recording is not None:
+            return getattr(self.raw_recording.progress, raw_prefix(fifo)+"_rep")
         if fifo=="stream_out_main":
-            return self.shared_dict["current_rep_digital"]
+            return self.scientific_state.progress.current_rep_digital
         if fifo=="stream_out_aux":
-            return self.shared_dict["current_rep_analog"]
+            return self.scientific_state.progress.current_rep_analog
 
 
     def get_total_photon(self):
         """
         Get the number of total photon
         """
-        return self.shared_dict["total_photon"]
+        return self.scientific_state.progress.total_photon
 
     def get_number_of_threads_h5(self):
         """
         Get the number of threads
         """
-        return self.number_of_threads_h5.value
+        return (-1 if self.raw_stream_mode or self.do_not_save_event.is_set() else
+                self.h5_service.pending_fragments() if self.h5_service is not None else 0)
 
     def reset(self):
         """
@@ -1204,42 +1146,11 @@ class McsManager():
         """
         return self.preview_repository.get_fingerprint(4)
 
-    # def getImage(self):
-    #     """
-    #     Get the image
-    #     """
-    #     # self.dataCounts = np.zeros((self.dim_x*self.dim_y*self.dim_z*self.timebins_per_pixel, self.spad_channels),
-    #     #                           dtype = np.uint64)
-    #     # #print(id(self.shared_memory_buffer))
-    #     # #print(self.shared_memory_buffer.get_numpy_handle())
-    #     # ddd = np.copy(self.shared_memory_buffer.get_numpy_handle())
-    #     # print(ddd.shape, type(ddd), ddd.sum())
-    #     # convertRawDataToCounts(ddd, self.dataCounts)
-    #     # d = self.dataCounts.reshape(self.dim_z,
-    #     #                             self.dim_y,
-    #     #                             self.dim_x,
-    #     #                             self.timebins_per_pixel,
-    #     #                             self.spad_channels)
-    #     d = np.memmap(
-    #         "test.raw",
-    #         dtype="uint16",
-    #         mode="r",
-    #         shape=(
-    #             self.dim_z,
-    #             self.dim_y,
-    #             self.dim_x,
-    #             self.timebins_per_pixel,
-    #             self.spad_channels,
-    #         ),
-    #     )
-    #     debug(d.shape, type(d))
-    #     return d
-
     def setSelectedChannel(self, ch):
         """
         Set the selected channel
         """
-        self.update_shared_dict({"channel": ch})
+        self.processing_state.requested.configure(channel=ch)
 
     def set_autocorrelation_maxx(self, value=20):
         """
@@ -1252,14 +1163,11 @@ class McsManager():
         logger.debug("%s %s", "set_clk_multiplier", multiplier)
         self.clk_multiplier = multiplier
 
-    def set_dfd_shift(self, shift=0):
-        self.dfd_shift = shift
 
     def set_compensation_delay_for_snake(self, delay=0):
         delay = int(delay)
         self.compensation_delay_for_snake = delay
-        if self.compensation_delay_for_snake_shared is not None:
-            self.compensation_delay_for_snake_shared.value = delay
+        self.processing_state.requested.configure(snake_delay=delay)
 
     def set_trace_bins(self, trace_bins=30000):
         """
@@ -1277,24 +1185,32 @@ class McsManager():
         """
         Get the autocorrelation
         """
-        return self.shared_autocorrelation.get_numpy_handle()
+
+        self.preview_repository.refresh()
+        return self.shared_autocorrelation
 
     def getTrace(self):
         """
         Get the time trace
         """
-        a = self.shared_trace.get_numpy_handle() * 1.0
+
+        self.preview_repository.refresh()
+        a = self.shared_trace * 1.0
         a[1, :] = a[1, :] / (
             self.trace_sample_per_bins * self.time_resolution * 1e-6
         )
         a[0, :] = a[0, :] * self.time_resolution * 1e-6 * self.trace_sample_per_bins
-        return a, self.trace_pos.value
+        # Progress can advance while a preview is skipped or awaiting reception.
+        # Never expose bins beyond the cursor in this exact array snapshot.
+        return a, self.preview_repository.trace_position
 
     def getDfdTrace(self):
         """
         Get the DFD trace curves.
         """
-        a = self.shared_trace_dfd.get_numpy_handle() * 1.0
+
+        self.preview_repository.refresh()
+        a = self.shared_trace_dfd * 1.0
         dfd_bin_width_s = (
             self.time_resolution * 1e-6 * max(self.clk_multiplier, 1)
         )
@@ -1305,7 +1221,7 @@ class McsManager():
                 int(self.timebins_per_pixel // max(self.clk_multiplier, 1)),
                 1,
             )
-            samples_processed = int(self.loc_previewed["stream_out_main"].value)
+            samples_processed = self.scientific_state.progress.main_samples
             data_words_per_sample_digital = 8 if self.spad_channels == 49 else 2
             if self.expected_words_data_per_frame_digital > 0:
                 samples_per_frame = max(
@@ -1335,7 +1251,6 @@ class McsManager():
         """
         Get the preview image with at selected projection
         """
-        # print(self.previewThread.current_x,self.previewThread.current_y,self.previewThread.current_f, self.previewThread.data_len)
         self.preview_repository.bind(
             {
                 "shared_image_xy": self.shared_image_xy,
@@ -1358,7 +1273,8 @@ class McsManager():
         """
         Get the preview flat data
         """
-        return self.shared_image_xy.get_numpy_handle()[:, :].flatten()
+        self.preview_repository.refresh()
+        return self.shared_image_xy[:, :].flatten()
 
     def get_registers_configuration(self):
         """
@@ -1366,37 +1282,79 @@ class McsManager():
         """
         return self.registers_configuration
 
-    def update_shared_dict(self, ndict=None):
-        """
-        Update the shared dictionary
-        """
-        self.shared_dict.update({} if ndict is None else ndict)
+    def configure_processing(self, **options):
+        """Publish an atomic update to the typed processing-request contract."""
+        self.processing_state.requested.configure(**options)
 
-    def read_shared_dict(self):
-        """
-        Read the shared dictionary
-        """
-        return dict(self.shared_dict)
+    def worker_ready(self):
+        if self.raw_stream_mode:
+            return self.raw_recording is not None and self.raw_recording.progress.ready
+        return self.scientific_state.progress.software_trigger_worker_ready
+
+    def get_last_packet_size(self):
+        if self.raw_stream_mode and self.raw_recording is not None:
+            return self.raw_recording.progress.last_packet_words
+        return self.scientific_state.progress.last_packet_size
+
+    def get_acquisition_error(self):
+        """Read terminal failures from the owners of each acquisition stage."""
+        for record in (self.scientific_state.preprocessing, self.scientific_state.progress):
+            if record.error:
+                return record.error
+        if self.fpga_handle is not None:
+            bindings = self.fpga_handle.configuration
+            ni_state = bindings.get("ni_state") if isinstance(bindings, dict) else None
+            if ni_state is not None and ni_state.status.error:
+                return ni_state.status.error
+        if self.h5_service is not None and self.h5_service.state.failed:
+            return self.h5_service.state.error
+        for name in ("preprocess", "preview"):
+            process = self.process_supervisor.get(name)
+            if process is not None and process.exitcode not in (None, 0):
+                return f"{name} worker exited with code {process.exitcode}"
+        return ""
+
+    def get_raw_error(self):
+        if not self.raw_stream_mode or self.raw_recording is None:
+            return ""
+        progress = self.raw_recording.progress.snapshot()
+        if progress["error"]:
+            return progress["error"]
+        process = self.raw_writer_process
+        code = process.exitcode if process is not None else self.raw_writer_exitcode
+        if code not in (None, 0):
+            return f"RAW writer failed ({code})"
+        if code is not None and not progress["done"]:
+            return f"RAW writer exited without finalizing its recording ({code})"
+        return ""
+
+    def get_detector_status(self):
+        """Read PI-owned progress directly instead of a copied Manager dictionary."""
+        worker = getattr(self, "previewProcess", None)
+        if detector_uses_pispad23(self.detector_model) and worker is not None:
+            return worker.statistics()
+        return {}
 
     def get_stream_status(self):
         """
         Get the status of the FIFO
         """
+        if self.raw_stream_mode and self.raw_recording is not None:
+            status = self.raw_recording.progress.snapshot()
+            return status["main_backlog"], status["aux_backlog"]
         return (
-            self.shared_dict["stream_out_main_status"],
-            self.shared_dict["stream_out_aux_status"],
+            self.scientific_state.progress.stream_out_main_status,
+            self.scientific_state.progress.stream_out_aux_status,
         )
 
     def trace_reset(self):
         """
         Reset the trace process
         """
-        if self.previewProcess is not None:
-            self.previewProcess.trace_reset()
+        self.processing_state.requested.reset(trace=True)
 
     def FCS_reset(self):
         """
         Reset the FCS process
         """
-        if self.previewProcess is not None:
-            self.previewProcess.FCS_reset()
+        self.processing_state.requested.reset(fcs=True)

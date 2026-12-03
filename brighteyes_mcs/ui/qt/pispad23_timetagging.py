@@ -7,6 +7,8 @@ import time
 from PySide6.QtCore import QObject, QTimer, Signal
 from ...logging_setup import logger, trace_action, default_log_dir, report_logging_failure
 
+EXTERNAL_TIMESTAMP_START_SECONDS = 10
+
 def measurement_ms(ui, *, preview=False):
     """One frame plus startup/wait margin for preview; full recording budget.
 
@@ -86,9 +88,6 @@ class PISPAD23Timetagging(QObject):
         self.querying = False
         self.stream_microimage = False
         self.microimage_worker = None
-        self.image_stop = threading.Event()
-        self.image_connected = threading.Event()
-        self.image_done = threading.Event()
 
     @property
     def active(self):
@@ -130,7 +129,7 @@ class PISPAD23Timetagging(QObject):
     @trace_action
     def start(self, filename, *, stream_microimage=False, record=True, preview=False,
               microimage_worker=None, mode="timestamp", wait_for_trigger=False, metadata=None,
-              continuous_preview=True):
+              continuous_preview=True, external_scan=False):
         if self.active or self.calibrating or self.querying:
             raise RuntimeError("The previous PI SPAD23R acquisition is still finishing.")
         if stream_microimage and microimage_worker is None:
@@ -161,6 +160,8 @@ class PISPAD23Timetagging(QObject):
             self.path = output_path(folder, filename, raw, mode).resolve()
         repeat = preview and continuous_preview
         duration = measurement_ms(self.ui, preview=repeat)
+        if external_scan and mode == "timestamp":
+            duration += EXTERNAL_TIMESTAMP_START_SECONDS * 1000
         protocol_options = self._protocol_options()
         config = pispad.AcquisitionConfig(
             addr=self.ui.lineEdit_pispad23ttm_address.text().strip(),
@@ -197,10 +198,10 @@ class PISPAD23Timetagging(QObject):
         self.process = self.library_worker = worker
         self.library_run = 0
         self.pending = True
+        self.external_scan = external_scan
         self.armed = self.stopping = False
         self.stream_microimage = stream_microimage
         self.microimage_worker = worker if stream_microimage else None
-        self.image_connected, self.image_done, self.image_stop = worker.connected, worker.done, worker.stop_event
         self.messages = queue.Queue()
         self._enable_settings(False)
         self.deadline = time.monotonic() + self.ui.doubleSpinBox_pispad23ttm_timeout.value()
@@ -243,7 +244,7 @@ class PISPAD23Timetagging(QObject):
                     update_status(self.path, status)
                 except Exception:
                     logger.exception("Could not update TDC RAW acquisition metadata")
-            if not self.stopping and (not worker.done.is_set() or worker.exitcode != 0
+            if not self.stopping and (not worker.has_finished or worker.exitcode != 0
                                       or status.get("state") != "complete"):
                 error = error or f"PI SPAD23R library worker exited unexpectedly ({worker.exitcode})"
             was_pending = self.pending
@@ -277,19 +278,22 @@ class PISPAD23Timetagging(QObject):
         if self.library_worker is not None:
             worker = self.library_worker
             status = worker.statistics()
-            if (not worker.is_alive() or worker.done.is_set() or not status.get("armed")
+            if (not worker.is_alive() or worker.has_finished or not status.get("armed")
                     or status.get("runs_started", 0) != self.library_run):
                 self._poll_library()
                 return
             if not self.pending or self.stopping:
                 return
-            if not worker.connected.is_set():
+            if not worker.is_connected:
                 self.settle_timer.start(50)
                 return
             self.pending = False
             self.ui.label_pispad23ttm_status.setText(
                 f"Recording: {self.path or self.mcs_path}" if self.path or self.mcs_path else "PI SPAD23R microimage preview")
-            self.log("Recorder ready; starting the FPGA scan.")
+            if self.external_scan:
+                self.log("Recorder ready for externally supplied scan timing.")
+            else:
+                self.log("Recorder ready; starting the FPGA scan.")
             self.ready.emit()
             return
     def stop(self):
@@ -297,7 +301,7 @@ class PISPAD23Timetagging(QObject):
         self.settle_timer.stop()
         if self.library_worker is not None and not self.stopping:
             self.stopping = True
-            self.image_stop.set()
+            self.library_worker.stop()
             self.ui.label_pispad23ttm_status.setText("Stopping PI SPAD23R / closing file")
             threading.Thread(target=self._stop_library_worker,
                              args=(self.library_worker, self.messages), daemon=True).start()

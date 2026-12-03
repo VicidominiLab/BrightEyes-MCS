@@ -526,12 +526,12 @@ def test_preview_preserves_configured_repetitions_when_requested(ui, continuous,
 
 def test_microimage_preview_displays_worker_buffers_and_fingerprint(ui):
     import numpy as np
-    from brighteyes_mcs.acquisition.shared_memory import SharedMemoryRegistry
+    from brighteyes_mcs.acquisition.preview_arrays import PreviewArrays
     from brighteyes_mcs.acquisition.preview import PreviewRepository
     from brighteyes_mcs.acquisition.detectors.pispad23.microimage import MicroimagePreview
     from brighteyes_mcs.acquisition.detectors.pispad23.microimage import MicroimageSnapshot
 
-    arrays = SharedMemoryRegistry().allocate_preview(dim_x=3, dim_y=2, dim_z=1,
+    arrays = PreviewArrays().allocate_preview(dim_x=3, dim_y=2, dim_z=1,
         detector_dim=5, autocorrelation_maxx=2, trace_bins=2, dfd_bins=2)
     repository = PreviewRepository()
     repository.bind(arrays)
@@ -541,8 +541,8 @@ def test_microimage_preview_displays_worker_buffers_and_fingerprint(ui):
     preview.consume(MicroimageSnapshot(counts, 3, 2, 1, 7, 3))
     preview.publish()
     manager = SimpleNamespace(preview_repository=repository,
-        shared_dict={"pispad23_uimg_status": dict(frame=3, frame_dwells=1, recent_dwells=1,
-                                           last_frame_dwells=0, total_dwells=1)},
+        get_detector_status=lambda: dict(frame=3, frame_dwells=1, recent_dwells=1,
+                                       last_frame_dwells=0, total_dwells=1),
         getFingerprintSaturation=lambda: repository.get_fingerprint(4))
     window = SimpleNamespace(ui=ui, _current_detector_model=lambda: DETECTOR_PISPAD23_TS_UIMG,
         mcs_manager=manager, im_widget=MagicMock(), autoscale_image=True,
@@ -568,7 +568,7 @@ def test_microimage_preview_displays_worker_buffers_and_fingerprint(ui):
 
 @pytest.mark.parametrize("circular", [False, True])
 def test_microimage_preview_delay_blinks_above_threshold_and_clears(ui, monkeypatch, circular):
-    from brighteyes_mcs.ui.qt import main_window
+    from brighteyes_mcs.ui.qt import preview_presenter
 
     ui.spinBox_timeresolution.setValue(100)
     ui.spinBox_time_bin_per_px.setValue(10)
@@ -578,21 +578,45 @@ def test_microimage_preview_delay_blinks_above_threshold_and_clears(ui, monkeypa
     # Check before the first frame too, when data may already be queued.
     status = {"pending_dwells": 2000 if not circular else 200}
     window = SimpleNamespace(ui=ui, _current_detector_model=lambda: DETECTOR_PISPAD23_TS_UIMG,
-        mcs_manager=SimpleNamespace(shared_dict={"pispad23_uimg_status": status}))
-    monkeypatch.setattr(main_window, "time", SimpleNamespace(monotonic=lambda: 10.0))
+        mcs_manager=SimpleNamespace(get_detector_status=lambda: status))
+    monkeypatch.setattr(preview_presenter, "time", SimpleNamespace(monotonic=lambda: 10.0))
     MainWindow._plot_pispad23_microimage(window)
     assert ui.label_preview_delay.text() == "2.000"
     assert "rgb(255,128,128)" in ui.label_preview_delay.styleSheet()
-    monkeypatch.setattr(main_window, "time", SimpleNamespace(monotonic=lambda: 10.5))
+    monkeypatch.setattr(preview_presenter, "time", SimpleNamespace(monotonic=lambda: 10.5))
     MainWindow._plot_pispad23_microimage(window)
     assert ui.label_preview_delay.text() == "2.000"
     assert "rgb(255,128,128)" not in ui.label_preview_delay.styleSheet()
-    monkeypatch.setattr(main_window, "time", SimpleNamespace(monotonic=lambda: 11.0))
+    monkeypatch.setattr(preview_presenter, "time", SimpleNamespace(monotonic=lambda: 11.0))
     status["pending_dwells"] //= 2
     MainWindow._plot_pispad23_microimage(window)
     assert ui.label_preview_delay.text() == "1.000"
     assert "red" not in ui.label_preview_delay.styleSheet()
-    window.mcs_manager.shared_dict["pispad23_uimg_status"] = {}
+
+    status.clear()
     MainWindow._plot_pispad23_microimage(window)
     assert ui.label_preview_delay.text() == "0.000"
     assert "red" not in ui.label_preview_delay.styleSheet()
+
+
+def test_gui_publishes_typed_processing_selection(ui):
+    from brighteyes_mcs.acquisition.processing_requests import ProcessingState
+    state = ProcessingState()
+    manager = SimpleNamespace(processing_state=state,
+                              configure_processing=state.requested.configure)
+    window = SimpleNamespace(ui=ui, flare=None, mcs_manager=manager,
+                             getLifetimeSourceChannel=lambda: 1,
+                             getLifetimeEstimator=lambda: "3samples")
+    ui.comboBox_plot_channel.setCurrentText("0")
+    ui.comboBox_view_projection.setCurrentText("xz")
+    ui.checkBox_fcs_preview.setChecked(True)
+    ui.checkBox_trace_on.setChecked(True)
+    ui.checkBox_accumulate_preview_photons.setChecked(True)
+    try:
+        MainWindow.updatePreviewConfiguration(window)
+        assert state.requested.selection() == (0, 1, "3samples")
+        options = state.requested.snapshot()
+        assert options["projection"] == "xz"
+        assert options["autocorrelation"] and options["trace"] and options["accumulate"]
+    finally:
+        state.close()

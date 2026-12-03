@@ -2,7 +2,7 @@
 
 Add `TCP/IP - FPGA Flare` as a detector and support two scan-control modes: **Master** (default), where Kria Flare owns control, scanning and streaming without an NI FPGA, and **Slave**, where NI owns scanning and Flare supplies detector data. Keep the existing NI detector workflows working throughout the integration.
 
-Created: 2026-10-20. Branch: `flare`, created from `on_the_road_v2` at `c1ebc99a441a873b954eba43c7374e058457196f`. Master XY acquisition, preview, recording, diagnostics and NI isolation are implemented. Slave acquisition awaits firmware support. Physical microscope acceptance and sustained-rate checks remain open.
+Created: 2026-10-20. Branch: `flare`, created from `on_the_road_v2` at `c1ebc99a441a873b954eba43c7374e058457196f`. Master XY acquisition, preview, recording, diagnostics and NI isolation are implemented. Flare 1.11.0 provides external timing. NI/Flare still needs MCS integration and wired timing qualification. Physical microscope acceptance and sustained-rate checks remain open.
 
 ## Progress and resuming work
 
@@ -17,7 +17,7 @@ Check a task only when its acceptance condition passes. After each implementatio
 - [x] P02 Save this implementation checklist in the repository and link it from the documentation index.
 - [x] P03 Verify the saved plan with `python scripts/check_docs.py` (0 errors).
 
-**Next task:** N06 and H03/H04 instrument acceptance. **External dependency:** slave acquisition needs future Flare firmware/API support; it does not block master integration. Live XYZ register staging and L1-L4 control are implemented; their physical calibration and timing remain instrument acceptance tasks.
+**Next tasks:** N06 and H03/H04 instrument acceptance, and the 1.11.0 sync integration in the [scan and detector selection plan](scan-detector-selection-plan.md#flare-integration-order). Live XYZ register staging and L1-L4 control are implemented. Their physical calibration and timing remain instrument acceptance tasks.
 
 To resume, inspect `git status --short`, switch to `flare` if necessary, read this file and start at the first incomplete task whose dependencies are met. Do not overwrite unrelated changes. If the external docs changed, reconcile their protocol changes before implementing the affected task.
 
@@ -54,7 +54,7 @@ These are local source references. The essential contract is recorded below so t
 | --- | --- | --- | --- |
 | Existing FPGA SPAD and PI SPAD23 options | Existing NI behavior | Existing pipelines | Existing behavior preserved |
 | Flare with Master selected | Flare REST and Kria scan engine | Flare raw TCP stream | No NI session, bitfile, driver or hardware required |
-| Flare with Slave selected | NI FPGA | Flare detector stream synchronized to NI timing | NI required; acquisition unavailable until external timing support exists |
+| Flare with Slave selected | NI FPGA | Flare detector stream synchronized to NI timing | NI required. Acquisition remains disabled pending MCS sync support and wired qualification. |
 
 In Config, split the existing FPGA page into `Config/FPGA/NI` and `Config/FPGA/Kria Flare`. Move the complete existing FPGA configuration into NI. The Kria Flare page contains host `mmskria3`, HTTP port `8081`, GUI receiver port `9000`, Master/Slave selection, connection and status, receiver settings, a log view and register debugging. Selecting the NI subtab must not itself change the active backend.
 
@@ -185,12 +185,18 @@ Acceptance: preview and saved counts agree; conversion is lossless; old files an
 
 ## Phase G Flare slave mode
 
-Dependencies: reusable Flare control, receiver, decoder and storage from B/D/F; future low-level external-timing support. Prepare the software boundaries now, then complete these tasks when that contract exists.
+Flare accepts external timing from NI or another compatible scanner.
+Independent scanners use the same Flare arm and receive path under the
+**External scanner** selection. MCS waits for their timing signals, and
+the external controller owns scanner start and stop. See the
+[externally timed acquisition plan](scan-detector-selection-plan.md#flare-integration-order).
 
-- [ ] G01 Agree and document the firmware/API contract for NI pixel/line/frame timing: electrical polarity and edges, arm/ready, clocks and bins, geometry, first/last bin, external trigger loss, stop/drain, DAC ownership and format identity. Determine how support is advertised by firmware/schema/capabilities. Current readable timing inputs do not mean external scanning is implemented; do not invent a REST mode field or capability bit.
+Dependencies include reusable Flare control, receiver, decoder and storage from B/D/F, plus Flare 1.11.0 and a qualified NI tag waveform. Flare commit `4a15a383` provides the firmware and REST contract for external-only raster capture with one bin per pixel. Use the [scan and detector selection plan](scan-detector-selection-plan.md#flare-1110-sync-contract) for implementation and migration from the Master/Slave setting.
+
+- [ ] G01 Verify the installed NI and Flare timing contract. Discover `sync_io_supported` and the SYN1 register identity, confirm pin direction and levels, and measure NI pixel/line/frame edges, including the opening and final closing edge. Check flyback and waits against Flare's continuous counting between pixel edges.
 - [ ] G02 Implement slave routing with NI scan control and Flare detector data, keeping NI detector FIFO reads off. Preserve NI scan register behavior while isolating Flare detector settings. Reuse the Flare decoder and recording path to provide image preview, traces, fingerprint and saving equivalent to the existing detector workflows.
 - [ ] G03 Implement synchronization from the agreed contract: Flare receiver ready, detector armed, then NI scan start. Never let Flare drive scan outputs while NI owns scanning; require verified firmware behavior rather than relying on zero step settings. Define coordinated stop/reset ordering and record both devices' status and failures.
-- [ ] G04 Test synthetic external triggers, readiness deadlines, dropped/missing triggers, count/geometry mismatches, stop/restart and recovery. Validate physical timing and saved channel counts with NI plus Flare. Remove the acquisition block only for an explicitly supported and tested firmware contract.
+- [ ] G04 Test synthetic external timing, readiness deadlines, missing edges, count/geometry mismatches, stop/restart and recovery. Validate physical timing and saved intensity counts with NI plus Flare. Enable external DFD after separate validation of variable-duration records.
 
 Acceptance: NI scans while Flare acts as the detector; preview and recordings align with NI geometry. Until then, Slave remains selectable for configuration/debugging and unavailable for acquisition, with an explicit reason.
 
@@ -214,7 +220,7 @@ The default receiver port is now 9000, matching successful live checks. An autom
 
 E06 delivers repeated finite preview and explicitly gates unsupported batch/software-trigger workflows. E03 now delivers nominal XYZ DAC-array staging, live position/range writes and L1-L4 requests. Physical motion/calibration requires H03 acceptance; completing the software tasks does not establish settled positions or connector waveform quality.
 
-Hardware acceptance remaining: N06 and H03/H04 require attached NI/PI instrument regression, measured calibration/direction and known pulse counts, throughput/endurance and network/disk failure exercises at the intended operating rate. No physical scan calibration or sustained-rate claim is made. G01–G04 remain blocked by future slave timing support. H01 software checks passed as recorded below.
+Hardware acceptance remaining: N06 and H03/H04 require attached NI/PI instrument regression, measured calibration/direction and known pulse counts, throughput/endurance and network/disk failure exercises at the intended operating rate. No physical scan calibration or sustained-rate claim is made. G01–G04 remain open for MCS implementation and NI/Flare timing qualification. H01 software checks passed as recorded below.
 
 ## Preview refresh follow-up
 

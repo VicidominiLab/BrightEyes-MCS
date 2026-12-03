@@ -1,5 +1,7 @@
 """Real Qt Flare panel checks; device access is explicitly mocked."""
 
+import time
+
 import os
 import logging
 import threading
@@ -22,6 +24,42 @@ from brighteyes_mcs.ui.controllers.flare import FlareController
 from brighteyes_mcs.ui.qt.main_window import MainWindow
 from brighteyes_mcs.ui.qt.main_window_design import Ui_MainWindowDesign
 from brighteyes_mcs.hardware.flare import FlareError
+
+
+class LocalPreviewSettings(dict):
+    """In-process GUI fixture implementing the settings publication contract."""
+    def read(self):
+        return dict(self)
+
+    def publish(self, **values):
+        self.update(values)
+
+    def reset_trace(self, generation):
+        self["trace_reset_generation"] = generation
+
+
+def test_managed_flare_does_not_submit_scan_only_task_until_detector_ready(panel):
+    from brighteyes_mcs.acquisition.detectors.flare.sync import SyncSettings
+
+    window, controller = panel
+    window.ui.flare_sync_outputs = SimpleNamespace(settings=lambda: SyncSettings(sync_output_enable=1))
+    complete = Mock()
+    with patch.object(controller, "_task") as task, patch("brighteyes_mcs.ui.controllers.flare.FlareJob") as job:
+        run = controller.prepare_managed_scan(
+            {"detector_model": "SPAD Array", "slave_mode_enable": True}, complete,
+        )
+        task.assert_not_called()
+        run.detector_ready()
+        assert task.call_args.kwargs["scan_only"]
+        assert task.call_args.kwargs["values"]["slave_mode_enable"] is False
+        job.return_value.start.assert_called_once()
+        done = job.return_value.result.connect.call_args.args[0]
+        done({"complete": True}, None)
+        assert controller._managed_drain_timer.isActive()
+        complete.assert_not_called()
+        run.detector_finished()
+        assert not controller._managed_drain_timer.isActive()
+        complete.assert_called_once_with(True, None)
 
 
 @pytest.fixture
@@ -67,6 +105,8 @@ def panel(monkeypatch):
     def local_workers():
         if controller._process_pool is None:
             controller._process_pool = ThreadPoolExecutor(max_workers=3)
+            controller._process_pool.poll = lambda: None
+            controller._process_pool.get_log_nowait = lambda: (_ for _ in ()).throw(queue.Empty())
             controller._ipc_manager = SimpleNamespace(
                 Event=threading.Event, dict=lambda **kw: dict(kw), Queue=queue.Queue,
                 shutdown=lambda: None,
@@ -78,16 +118,44 @@ def panel(monkeypatch):
     app.processEvents()
 
 
+@pytest.mark.parametrize("retained_flare_snapshot", [False, True])
+def test_selecting_flare_initializes_blank_preview_without_device_io(panel, retained_flare_snapshot):
+    window, controller = panel
+    window.ui.checkBox_DFD.setChecked(False)
+    window.ui.checkBox_showPreview.setChecked(True)
+    window.ui.comboBox_view_projection.setCurrentText("xy")
+    window.ui.comboBox_plot_channel.setCurrentText("Sum")
+    window.ui.spinBox_nx.setValue(3)
+    window.ui.spinBox_ny.setValue(2)
+    window.currentImage = np.full((4, 5), 99, dtype=np.uint64)
+    window.im_widget = Mock()
+    if retained_flare_snapshot:
+        controller.last_snapshot = {"image": window.currentImage,
+                                    "hcl_image": np.ones((4, 5, 3))}
+    controller.selection_changed("TCP/IP - FPGA Flare")
+    assert controller.last_snapshot is None
+    assert window.currentImage.shape == (2, 3)
+    np.testing.assert_array_equal(window.currentImage, 0)
+    np.testing.assert_array_equal(window.im_widget.setImage.call_args.args[0], np.zeros((3, 2)))
+    assert controller.run_job is None and controller._process_pool is None
+    # An unchanged selection must not erase a newly displayed Flare image.
+    window.currentImage.fill(7)
+    window.im_widget.reset_mock()
+    controller.selection_changed("TCP/IP - FPGA Flare")
+    np.testing.assert_array_equal(window.currentImage, 7)
+    window.im_widget.setImage.assert_not_called()
+
+
 def test_lifetime_estimator_is_sent_to_flare_preview_worker(panel):
     window, controller = panel
     controller.selection_changed("TCP/IP - FPGA Flare")
-    controller._display = {}
+    controller._display = LocalPreviewSettings()
     window.ui.comboBox_lifetime_estimator.setCurrentIndex(1)
     controller.update_display()
-    assert controller._display["lifetime_estimator"] == "exponential"
+    assert controller._display.read()["lifetime_estimator"] == "exponential"
     window.ui.comboBox_lifetime_estimator.setCurrentIndex(0)
     controller.update_display()
-    assert controller._display["lifetime_estimator"] == "circular"
+    assert controller._display.read()["lifetime_estimator"] == "circular"
 
 
 def test_dfd_panel_exposes_both_lifetime_methods_and_emits_selection(panel):
@@ -145,8 +213,8 @@ def test_count_width_selectors_persist_and_freeze_during_acquisition(panel):
     window.flare = controller
     controller.selection_changed("TCP/IP - FPGA Flare")
     ui = window.ui
-    assert controller.settings().intensity_count_bits == 32
-    assert controller.settings().dfd_count_bits == 32
+    assert controller.settings().intensity_count_bits == 8
+    assert controller.settings().dfd_count_bits == 8
     ui.comboBox_flare_intensity_count_bits.setCurrentText("8")
     ui.comboBox_flare_dfd_count_bits.setCurrentText("16")
     assert controller.settings().intensity_count_bits == 8
@@ -208,8 +276,9 @@ def test_render_uses_accepted_saturation_samples_and_width(preview_panel, bits):
         image=window.currentImage, bins=2, total_bins=18, receiver_bytes=120,
         expected_bytes=2160, status={}, fingerprint=np.ones(25), trace=None,
         fingerprint_saturation=saturated, saturation_samples=182, count_bits=bits,
-        geometry=window.getGUI_data(),
+        geometry=window.getGUI_data(), dma_packet_bins=4000,
     ))
+    assert window.ui.spinBox_flare_packet_bins.text() == "Auto (4000 bins)"
     fraction = window.draw_fingerprint.call_args.args[1]
     assert fraction[0, 0] == pytest.approx(1 / 91)
     assert not fraction[1:].any()
@@ -256,15 +325,15 @@ def test_dfd_trace_minimum_exceeds_phase_histogram_and_updates_live_settings(pan
     window.ui.spinBox_time_bin_per_px.setValue(91)
     window.ui.spinBox_timeresolution.setValue(2)
     window.ui.doubleSpinBox_binsize.setValue(0.01)
-    controller._display = {}
+    controller._display = LocalPreviewSettings()
     MainWindow.trace_parameters_changed(window)
     assert window.ui.doubleSpinBox_binsize.value() == pytest.approx(0.364)
     assert window.ui.doubleSpinBox_binsize.singleStep() == pytest.approx(0.182)
-    assert controller._display["trace_bin_seconds"] == pytest.approx(window.ui.doubleSpinBox_binsize.value() / 1000)
+    assert controller._display.read()["trace_bin_seconds"] == pytest.approx(window.ui.doubleSpinBox_binsize.value() / 1000)
     window.ui.doubleSpinBox_binsize.setValue(10)
     MainWindow.trace_parameters_changed(window)
     assert window.ui.doubleSpinBox_binsize.value() == pytest.approx(10.01)
-    assert controller._display["trace_bin_seconds"] == pytest.approx(0.01001)
+    assert controller._display.read()["trace_bin_seconds"] == pytest.approx(0.01001)
     window.ui.doubleSpinBox_binsize.stepUp()
     MainWindow.trace_parameters_changed(window)
     assert window.ui.doubleSpinBox_binsize.value() == pytest.approx(10.192)
@@ -317,9 +386,9 @@ def test_flare_trace_reset_bypasses_missing_fpga_worker(panel):
     window.trace_widget, window.trace_dfd_widget = Mock(), Mock()
     window.mcs_manager.trace_reset = Mock(side_effect=AssertionError("Flare cannot reset the NI worker"))
     controller.selection_changed("TCP/IP - FPGA Flare")
-    controller._display = {}
+    controller._display = LocalPreviewSettings()
     MainWindow.traceReset(window)
-    assert controller._display["trace_reset_generation"] == 1
+    assert controller._display.read()["trace_reset_generation"] == 1
     window.trace_widget.clear.assert_called_once_with()
     window.trace_dfd_widget.clear.assert_called_once_with()
     window.mcs_manager.trace_reset.assert_not_called()
@@ -328,7 +397,6 @@ def test_flare_trace_reset_bypasses_missing_fpga_worker(panel):
 @pytest.mark.parametrize("previously_selected", [False, True])
 def test_selecting_flare_with_existing_process_pool_keeps_controls_picklable(panel, monkeypatch, tmp_path,
                                                                            previously_selected):
-    from test.test_flare_process import read_desired_with_io_lock
 
     _, controller = panel
     monkeypatch.setenv("BRIGHTEYES_LOG_DIR", str(tmp_path))
@@ -343,9 +411,14 @@ def test_selecting_flare_with_existing_process_pool_keeps_controls_picklable(pan
     controller._ensure_processes()
     assert controller._process_pool is pool
     assert controller._ipc_manager is manager
-    assert pool.submit(read_desired_with_io_lock, controller.live_controls).result(timeout=20) == {
-        "laser_1_enable": 1,
-    }
+    from brighteyes_mcs.acquisition.flare_worker import FlareTask
+    future = pool.submit(FlareTask("control_state", controls=controller.live_controls))
+    deadline = time.monotonic()+20
+    while not future.done():
+        assert time.monotonic() < deadline
+        pool.poll()
+        time.sleep(0.01)
+    assert future.result()["requested"] == {"laser_1_enable": 1}
 
 
 @pytest.mark.parametrize("channels", [25, 49])
@@ -358,18 +431,18 @@ def test_dfd_source_switch_selects_one_detector_or_masked_sum_without_changing_v
     window.ui.comboBox_plot_channel.setCurrentText(mode)
     window.fingerprint_mask = np.ones(channels)
     window.fingerprint_mask[0] = 0
-    controller._display = {}
+    controller._display = LocalPreviewSettings()
     window.ui.comboBox_lifetime_channel.setCurrentText(f"Ch {channels - 1}")
     controller.update_display()
-    assert controller._display["channels"] == (channels - 1,)
+    assert controller._display.read()["channels"] == (channels - 1,)
     assert window.ui.comboBox_plot_channel.currentText() == mode
     window.ui.comboBox_lifetime_channel.setCurrentText("Sum")
     controller.update_display()
-    assert controller._display["channels"] == tuple(range(1, channels))
+    assert controller._display.read()["channels"] == tuple(range(1, channels))
     window.ui.comboBox_plot_channel.setCurrentText("2")
     window.ui.comboBox_lifetime_channel.setCurrentText("Ch 10")
     controller.update_display()
-    assert controller._display["channels"] == (2,)
+    assert controller._display.read()["channels"] == (2,)
 
 
 @pytest.mark.parametrize("physical", [25, 49])
@@ -381,14 +454,14 @@ def test_flare_reference_selection_bypasses_detector_mask(panel, physical, versi
     window.ui.comboBox_spad_channels.setCurrentText(str(physical))
     controller._discovery = {"firmware": {"supported_dfd_formats": [f"DFD{version}"]}}
     window.ui.checkBox_DFD.setChecked(True)
-    controller._display = {}
+    controller._display = LocalPreviewSettings()
     reference = physical + min(version, 2) - 1
     combo = window.ui.comboBox_plot_channel
     assert combo.findText(str(reference)) >= 0
     combo.setCurrentText(str(reference))
     controller.update_display()
     assert controller.display_channels == (reference,)
-    assert controller._display['channels'] == (reference,)
+    assert controller._display.read()['channels'] == (reference,)
     assert "Laser reference" in window.ui.label_plot_channel.text()
     if version >= 2:
         combo.setCurrentText(str(physical))
@@ -454,7 +527,7 @@ def test_reference_decimation_is_requested_for_next_preview_without_live_write(p
         text = window.ui.label_flare_reference_decimation_status.text()
         assert 'Active: 1 in 101 triggers' in text
         assert 'requested 1 in 7 for next preview run' in text
-        assert factor_key not in controller.live_controls._pending
+        assert factor_key not in controller.live_controls.requested()
         assert first.arguments['values'][factor_key] == 101
         controller.begin(True)
         assert job.call_args.args[0].arguments['values'][factor_key] == 7
@@ -464,7 +537,7 @@ def test_reference_decimation_is_requested_for_next_preview_without_live_write(p
         widget.setValue(11)
         assert 'Active: 1 in 7 triggers' in window.ui.label_flare_reference_decimation_status.text()
         assert 'requested 1 in 11 for next acquisition' in window.ui.label_flare_reference_decimation_status.text()
-        assert factor_key not in controller.live_controls._pending
+        assert factor_key not in controller.live_controls.requested()
         controller.runner = controller.run_job = None
 
 
@@ -710,7 +783,7 @@ def test_queue_overflow_remains_visible_and_does_not_reset_automatically(preview
             "error": "Flare processing queue filled; capture is incomplete",
         }, None)
         assert "queue filled" in window.ui.statusBar.currentMessage()
-        assert "Stop or Reset" in window.ui.statusBar.currentMessage()
+        assert "Reset could not be confirmed" in window.ui.statusBar.currentMessage()
         assert not window.started_preview
         diagnostic.assert_not_called()
 
@@ -1515,7 +1588,7 @@ def test_exponential_method_is_present_before_the_first_acquisition_packet(previ
         job.return_value.isRunning.return_value = False
         controller.begin(True)
         assert job.called, window.ui.plainTextEdit_flare_log.toPlainText()
-        assert controller._display["lifetime_estimator"] == "exponential"
+        assert controller._display.read()["lifetime_estimator"] == "exponential"
         controller.run_job = None
 
 
@@ -1597,3 +1670,48 @@ def test_flare_dfd_preview_uses_existing_image_and_trace_controls(preview_panel,
         call = window.im_widget.setImage.call_args
         assert call.args[0].shape == ((3, 2, 3) if channel == "RGBDFD" else (3, 2))
         assert call.kwargs["levelMode"] == ("rgba" if channel == "RGBDFD" else "mono")
+
+
+def test_preview_remembers_saturation_until_session_ends(preview_panel):
+    window, controller = preview_panel
+    controller.preview = True
+    controller._saturation_bits = 8
+    controller._acquisition_result({"complete": True, "result": "complete"}, None)
+    assert "saturated" not in window.ui.statusBar.currentMessage()
+    controller.stopping = True
+    controller._acquisition_result({"complete": False, "result": "cancelled"}, None)
+    assert "Switch to 16-bit" in window.ui.statusBar.currentMessage()
+    assert "saturated" in window.ui.label_flare_count_width_status.text()
+
+
+def test_dead_acquisition_worker_resets_after_job_finishes(preview_panel):
+    window, controller = preview_panel
+    controller.preview = True
+    window.ui.checkBox_laser0.setChecked(True)
+    with patch.object(controller, "diagnostic") as diagnostic:
+        controller._pool_failed = True
+        controller._acquisition_result(None, "Flare worker failed: crashed")
+        diagnostic.assert_not_called()
+        controller._run_finished()
+        diagnostic.assert_called_once_with("reset")
+    assert not controller.live_controls.has_pending()
+    assert controller.live_controls.requested()["laser_1_enable"] == 0
+
+
+def test_status_timer_skips_active_acquisition_and_preview_gap(panel):
+    _, controller = panel
+    controller.selected = controller.connected = True
+    with patch.object(controller, "diagnostic") as diagnostic:
+        controller._repeat.start(10000)
+        controller.poll_status()
+        diagnostic.assert_not_called()
+        controller._repeat.stop()
+        controller.poll_status()
+        diagnostic.assert_called_once_with("status")
+
+
+def test_legacy_firmware_selects_supported_width(panel):
+    window, controller = panel
+    controller._refresh_count_widths({"clock_hz": 100000000})
+    assert controller.settings().intensity_count_bits == 32
+    assert controller.settings().dfd_count_bits == 32

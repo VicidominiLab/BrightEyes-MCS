@@ -70,11 +70,34 @@ acceptance has yet been performed for this update.
 
 Select **TCP/IP - FPGA Flare** in the detector combobox, then open **Config / FPGA / Kria Flare**. Existing FPGA settings are under **Config / FPGA / NI**. Existing detector selections keep their NI control and detector pipelines; they do not connect to Flare or require a reachable Flare board.
 
+Entering Flare mode initializes an empty preview at the current scan dimensions
+and displays it immediately. Starting Preview or Acquisition is not required to
+clear an image retained from another detector or an earlier Flare session.
+Repeating an unchanged detector selection preserves the current Flare image.
+
 ## Connection and modes
 
-The default Flare host is `mmskria3`, with HTTP control on port **8081**. Master is the default mode: Flare owns the scan and detector stream, and no NI FPGA session is opened. Changing detector while an NI session is held closes that session before selecting Flare. Flare acquisition does not use NI bitfiles, FIFO settings or the second NI FPGA.
+The default Flare host is `mmskria3`, with HTTP control on port **8081**. With the selectors linked, Flare owns the scan and detector stream without an NI FPGA session. Changing to that route closes an open NI session. This route uses Flare's own configuration and transport.
 
-Slave mode can be selected and saved for future use. Register diagnostics remain available, but preview and acquisition are blocked until firmware implements synchronization to NI pixel/line/frame timing. The current inputs being readable does not establish that timing support.
+Use **Scan controller** under **Config / FPGA** and the existing detector
+selector to select the two roles.
+**Link scan to detector** preserves the default selection. To scan with Flare
+without collecting photons, unlink the selectors, choose **Kria Flare** and
+**Disable**, then run a finite scan. With Flare 1.11.0, **Flare scan-only timing
+outputs** configures the direction, start/end boundary, polarity and width of
+each pixel, line and frame pulse. Check pin routing and electrical levels
+before enabling the outputs. The scan does not create a photon recording.
+
+For an independently controlled scanner, choose **External scanner** and
+**TCP/IP - FPGA Flare**. Use qualified wiring into Flare's sync inputs and enter
+the expected geometry and nominal dwell. Use intensity raster mode with one
+bin per pixel. Start the external scanner after MCS reports **Flare armed,
+waiting for external timing**. The first rising pixel edge opens the first
+bin and the final rising edge closes the last bin. Stop in MCS cancels the
+capture. Control the motion from the external scanner. Flare 1.11.0 and SYN1
+support are required. Intensity rates use the entered nominal dwell. Flare
+counts between rising edges, including any flyback. Automatically coordinated NI/Flare and Flare/PI runs
+remain pending. See the [selection plan](scan-detector-selection-plan.md).
 
 Click **Connect** to read device identity, supported registers and status. Connecting never resets an existing acquisition. Master acquisition currently requires FLR4 board identity and register schema 3 or 4. DFD requires schema 4 and an advertised `dfd` acquisition mode (reference service revision `fc5f8a9`). Board firmware 1.0.2 with a 100 MHz clock was used for initial integration checks; the clock is discovered for each run. Firmware 1.0.4 from `brighteyes-flare` revision `2985e2f` (2026-10-21) supports live register writes. Board capability bit 4 advertises laser registers; bit 5 advertises acquisition-independent raw register writes. The catalog displays the server's access policies; the server decides whether to accept each write.
 
@@ -82,9 +105,15 @@ The board initiates a separate TCP connection to the GUI computer. The default *
 
 If HTTP works but start reports a connection timeout, check the advertised address, receiver port and inbound TCP access on the GUI computer. No firewall changes are made by the application. Optional REST authentication reads `FLARE_API_TOKEN` from the environment; the token is not saved in profiles or acquisition metadata.
 
-**Bins per DMA packet** defaults to **Auto** (stored as `flare_packet_bins=0`). MCS estimates it before every run using the discovered fabric clock, exposure per record, record size, finite acquisition length and buffer duration. This also recalculates sizing when switching between normal and DFD acquisition. Auto targets 16 KiB packets for intensity and at least eight histogram records for DFD, caps packet exposure at 2 ms (or one record for slower scans), and leaves room for two 32-descriptor DMA batches where possible. The latency and buffer limits can reduce the DFD target below eight records. With 91 scan bins per pixel and 2 microseconds per scan bin, DFD3 now uses eight records per packet instead of two. Hardware packet-count/byte limits and the existing buffer-capacity checks still apply. The selected count appears in the Flare log and acquisition status, and the accepted configuration saves the actual positive count in recording metadata.
+**Bins per DMA packet** defaults to **Auto** (stored as `flare_packet_bins=0`). MCS recalculates it before every run using the discovered clock, record size, timing, finite acquisition length and buffer duration. Modern multi-DMA firmware targets up to 1 MiB per packet; legacy firmware retains its 16 KiB target. Packet exposure is capped at 2 ms (or one record for slower scans), with headroom for two 32-descriptor batches where possible. DMA byte/count limits still apply. At 100 MHz, a 1000 by 1000 intensity scan with one 0.5 microsecond bin per pixel selects 4000 bins per packet; DFD at 1 microsecond times 91 bins selects 21 histogram records. These are software sizing results, not physical throughput acceptance. The actual value appears beside Auto, for example **Auto (4000 bins)**, and in the log, acquisition status and recording metadata.
 
 Positive values select a manual override; DFD counts histogram records per packet rather than normal time bins. Existing profiles retain their saved manual values. To enable automatic sizing in an existing profile, select **Auto** at the minimum of the field and save the profile. Auto reduces overhead from tiny packets; it does not guarantee that every acquisition rate is sustainable by the board and network.
+
+New GUI settings start with 8-bit intensity and DFD counters to reduce transport bandwidth. Saved profiles retain their width selections. Firmware without selectable widths uses its fixed 32-bit configuration. Saturation is tracked across all finite frames of a preview session; when preview stops or acquisition ends, the GUI recommends 16 bits after 8-bit saturation, or 32 bits after 16-bit saturation. The width never changes mid-run, and saturated counts cannot be recovered.
+
+During capture, one worker checks status at most once every five seconds, starting after the first five seconds; the GUI's separate idle-status polling is suppressed throughout acquisition and between preview frames. TCP reception and inactivity timeouts remain independent of HTTP. Final completion checks use a 500 ms interval.
+
+A failed run that reached hardware configuration attempts Reset to zero outputs after reception stops, including when the START response was lost. It retains the original failure, partial data, reset acknowledgement or reset error in metadata. Pending output writes are cleared and laser requests are disabled so a later heartbeat cannot restore them. If an acquisition worker dies, the GUI replaces its worker pool and attempts Reset. Validation failures before configuration and an initially busy board do not take over another run. Normal user Stop retains its existing hold-outputs behavior. A failed reset is reported explicitly; a successful reset is not assumed when the board is unreachable.
 
 ## Preview and recording
 
@@ -104,9 +133,9 @@ Synthetic detector events are optional and default off. Enabling them does not d
 
 **Stop** cancels the active Flare run and holds its last output. **Reset** also commands DAC zero and is available in the Flare panel when no local run is active. Transmission failure can leave hardware acquiring/draining: the panel reports hardware state, saves the partial result and leaves Stop/Reset as separate actions. Commands are not automatically retried after ambiguous HTTP errors. Check status before recovery.
 
-Acquisition, device requests and RAW conversion run in persistent spawned worker processes; the Flare backend does not use `QThread`. Qt polls for results and renders the latest preview snapshot from a single-slot mailbox, so outdated display updates cannot accumulate. Live control values, cancellation and register-write ordering are shared across processes. Status polling uses an independent HTTP session inside the acquisition worker and cannot block decoding. A full data queue briefly applies TCP backpressure, bounded by the configured stream timeout, before reporting an incomplete capture.
+Acquisition, device requests and RAW conversion run in one persistent spawned device service with local worker threads and native command/result/log streams; the Flare backend does not use `QThread`. Qt polls for results and renders the latest preview snapshot from a latest-snapshot SharedStream, so outdated display updates cannot accumulate. GUI-owned request records carry live control values and cancellation; the device service owns application observations and local register-write ordering. Status polling uses an independent HTTP session inside the acquisition worker and cannot block decoding. A full data queue briefly applies TCP backpressure, bounded by the configured stream timeout, before reporting an incomplete capture.
 
-Acquisition failures appear in the status bar and Flare log. After two preview or acquisition starts fail because Flare is busy within 30 seconds, a dialog offers **Reset** or **Cancel**. Reset is sent only after acceptance; wait for the reset-completed message, then start Preview or Acquisition again. An accepted reset waits for any ongoing control request. The panel retains the latest 1000 log lines; the session log file retains the complete diagnostics.
+Acquisition failures appear in the status bar and Flare log. After two preview or acquisition starts fail because Flare is busy within 30 seconds, a dialog offers **Reset** or **Cancel**. For this initially busy case, Reset is sent only after acceptance; wait for the reset-completed message, then start Preview or Acquisition again. An accepted reset waits for any ongoing control request. The panel retains the latest 1000 log lines; the session log file retains the complete diagnostics.
 
 ## Register debugging and logs
 

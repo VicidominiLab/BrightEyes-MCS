@@ -1,0 +1,1722 @@
+{
+  "reference_commit": "7d42b20",
+  "cases": {
+    "channels_25_dfd_False_snake_False_raw_False": {
+      "h5": {
+        "/": {
+          "attributes": {
+            "comment": "HDF5 compatibility fixture",
+            "data_format_version": "0.0.1",
+            "default": "data"
+          }
+        },
+        "configurationFPGA": {
+          "attributes": {
+            "#circular_points": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#circular_rep": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#frames": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "#lines": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "#pixels": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "#repetition": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "#timebinsPerPixel": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "CalibrationFactors(V/step)": {
+              "dtype": "<f8",
+              "shape": [
+                3
+              ],
+              "value": [
+                0.1,
+                0.2,
+                0.5
+              ]
+            },
+            "Cx": {
+              "dtype": "<i8",
+              "value": 40
+            },
+            "LaserEnable0": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserEnable1": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "LaserEnable2": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserEnable3": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "LaserForcePulsing": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserOffAfterMeasurement": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "Offset/StartValue (V)": {
+              "dtype": "<f8",
+              "shape": [
+                3
+              ],
+              "value": [
+                1.0,
+                2.0,
+                3.0
+              ]
+            },
+            "SlaveMode": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "WaitOnlyFirstTime": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "snake": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "snake_z": {
+              "dtype": "|b1",
+              "value": false
+            }
+          }
+        },
+        "configurationGUI": {
+          "attributes": {
+            "comment": "after acquisition",
+            "custom": "{'future': 'retained'}",
+            "nframe": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "nrep": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "nx": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "ny": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "spad_number_of_channels": "25"
+          }
+        },
+        "configurationGUI_beforeStart": {
+          "attributes": {
+            "custom": "{'future': 'retained'}",
+            "nframe": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "nrep": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "nx": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "ny": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "spad_number_of_channels": "25"
+          }
+        },
+        "configurationSpadFCSmanager": {
+          "attributes": {
+            "#circular_points": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#circular_rep": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#frames": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#lines": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "#pixels": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "#repetition": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "#timebinsPerPixel": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "CalibrationFactors(V/step)": {
+              "dtype": "<f8",
+              "shape": [
+                3
+              ],
+              "value": [
+                0.1,
+                0.2,
+                0.5
+              ]
+            },
+            "Cx": {
+              "dtype": "<i8",
+              "value": 40
+            },
+            "LaserEnable0": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserEnable1": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "LaserEnable2": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserEnable3": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "LaserForcePulsing": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserOffAfterMeasurement": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "Offset/StartValue (V)": {
+              "dtype": "<f8",
+              "shape": [
+                3
+              ],
+              "value": [
+                1.0,
+                2.0,
+                3.5
+              ]
+            },
+            "Run": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "SlaveMode": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "WaitOnlyFirstTime": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "snake": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "snake_z": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "stop": {
+              "dtype": "|b1",
+              "value": false
+            }
+          }
+        },
+        "data": {
+          "attributes": {},
+          "shape": [
+            2,
+            2,
+            2,
+            3,
+            2,
+            25
+          ],
+          "dtype": "<u2",
+          "maxshape": [
+            null,
+            2,
+            2,
+            3,
+            2,
+            25
+          ],
+          "chunks": [
+            1,
+            2,
+            2,
+            3,
+            2,
+            25
+          ],
+          "compression": null,
+          "sha256": "ea6de030f1792e1b32b417340a6af8d4c2bbc8a3235c13c51ab9fef77da34a72"
+        },
+        "data_analog": {
+          "attributes": {},
+          "shape": [
+            2,
+            2,
+            2,
+            3,
+            2,
+            2
+          ],
+          "dtype": "<i4",
+          "maxshape": [
+            null,
+            2,
+            2,
+            3,
+            2,
+            2
+          ],
+          "chunks": [
+            1,
+            2,
+            2,
+            3,
+            2,
+            2
+          ],
+          "compression": null,
+          "sha256": "ea09b8815453e9f5032313987c15ce3920fac9c873969e9821279958562f0674"
+        },
+        "data_channels_extra": {
+          "attributes": {},
+          "shape": [
+            2,
+            2,
+            2,
+            3,
+            2,
+            2
+          ],
+          "dtype": "|u1",
+          "maxshape": [
+            null,
+            2,
+            2,
+            3,
+            2,
+            2
+          ],
+          "chunks": [
+            1,
+            2,
+            2,
+            3,
+            2,
+            2
+          ],
+          "compression": null,
+          "sha256": "ba6946fa8bc61cdf15fcf9f144ca64173921c25d06b76d17171882ab1e790a2c"
+        },
+        "thumbnail": {
+          "attributes": {},
+          "shape": [
+            1
+          ],
+          "dtype": "|O",
+          "maxshape": [
+            1
+          ],
+          "chunks": null,
+          "compression": null,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "scan_registers": [
+        {
+          "detector_49_channel_mode_enable": false
+        },
+        {
+          "time_bin_dwell_cycles": 100,
+          "max_time_bins_per_pixel": 2,
+          "tag_x_clock_invert": true,
+          "wait_laser_startup_cycles": 40000000,
+          "wait_post_frame_cycles": 40000000,
+          "wait_laser_first_time_only_enable": false,
+          "max_circular_point": 1,
+          "max_circular_repetition": 1,
+          "circular_scan_enable": false,
+          "dummy_data_enable": false,
+          "laser_excitation_sequence": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "slave_mode_external_source_selector": 0,
+          "slave_mode_enable": false,
+          "spad_vr0_enable": false,
+          "spad_vr1_enable": false,
+          "xy_snake_scan_enable": false,
+          "z_snake_scan_enable": false,
+          "dfd_laser_sync_debug_enable": false,
+          "axis_calibration_volts_per_step": [
+            0.8333333333333334,
+            1.1666666666666667,
+            1.125
+          ],
+          "axis_start_offset_volts": [
+            0.1,
+            1.5333333333333332,
+            -1.825
+          ],
+          "max_pixel": 3,
+          "max_line": 2,
+          "max_frame": 2,
+          "max_repetition": 2,
+          "laser_1_enable": false,
+          "laser_2_enable": false,
+          "laser_3_enable": false,
+          "laser_4_enable": false,
+          "dfd_trigger_selector": 5
+        }
+      ]
+    },
+    "channels_49_dfd_False_snake_True_raw_False": {
+      "h5": {
+        "/": {
+          "attributes": {
+            "comment": "HDF5 compatibility fixture",
+            "data_format_version": "0.0.1",
+            "default": "data"
+          }
+        },
+        "configurationFPGA": {
+          "attributes": {
+            "#circular_points": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#circular_rep": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#frames": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "#lines": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "#pixels": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "#repetition": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "#timebinsPerPixel": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "CalibrationFactors(V/step)": {
+              "dtype": "<f8",
+              "shape": [
+                3
+              ],
+              "value": [
+                0.1,
+                0.2,
+                0.5
+              ]
+            },
+            "Cx": {
+              "dtype": "<i8",
+              "value": 40
+            },
+            "LaserEnable0": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserEnable1": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "LaserEnable2": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserEnable3": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "LaserForcePulsing": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserOffAfterMeasurement": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "Offset/StartValue (V)": {
+              "dtype": "<f8",
+              "shape": [
+                3
+              ],
+              "value": [
+                1.0,
+                2.0,
+                3.0
+              ]
+            },
+            "SlaveMode": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "WaitOnlyFirstTime": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "snake": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "snake_z": {
+              "dtype": "|b1",
+              "value": true
+            }
+          }
+        },
+        "configurationGUI": {
+          "attributes": {
+            "comment": "after acquisition",
+            "custom": "{'future': 'retained'}",
+            "nframe": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "nrep": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "nx": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "ny": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "spad_number_of_channels": "49"
+          }
+        },
+        "configurationGUI_beforeStart": {
+          "attributes": {
+            "custom": "{'future': 'retained'}",
+            "nframe": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "nrep": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "nx": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "ny": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "spad_number_of_channels": "49"
+          }
+        },
+        "configurationSpadFCSmanager": {
+          "attributes": {
+            "#circular_points": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#circular_rep": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#frames": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#lines": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "#pixels": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "#repetition": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "#timebinsPerPixel": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "CalibrationFactors(V/step)": {
+              "dtype": "<f8",
+              "shape": [
+                3
+              ],
+              "value": [
+                0.1,
+                0.2,
+                0.5
+              ]
+            },
+            "Cx": {
+              "dtype": "<i8",
+              "value": 40
+            },
+            "LaserEnable0": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserEnable1": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "LaserEnable2": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserEnable3": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "LaserForcePulsing": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserOffAfterMeasurement": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "Offset/StartValue (V)": {
+              "dtype": "<f8",
+              "shape": [
+                3
+              ],
+              "value": [
+                1.0,
+                2.0,
+                3.0
+              ]
+            },
+            "Run": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "SlaveMode": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "WaitOnlyFirstTime": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "snake": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "snake_z": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "stop": {
+              "dtype": "|b1",
+              "value": false
+            }
+          }
+        },
+        "data": {
+          "attributes": {},
+          "shape": [
+            2,
+            2,
+            2,
+            3,
+            2,
+            49
+          ],
+          "dtype": "<u2",
+          "maxshape": [
+            null,
+            2,
+            2,
+            3,
+            2,
+            49
+          ],
+          "chunks": [
+            1,
+            2,
+            2,
+            3,
+            2,
+            49
+          ],
+          "compression": null,
+          "sha256": "ce677761ee78139312f5f86739479e6b04d73811d859fcfddf50379349a3b8a2"
+        },
+        "data_analog": {
+          "attributes": {},
+          "shape": [
+            2,
+            2,
+            2,
+            3,
+            2,
+            2
+          ],
+          "dtype": "<i4",
+          "maxshape": [
+            null,
+            2,
+            2,
+            3,
+            2,
+            2
+          ],
+          "chunks": [
+            1,
+            2,
+            2,
+            3,
+            2,
+            2
+          ],
+          "compression": null,
+          "sha256": "3313a0795a6bc217adee95ef2bf535a1fe88ad65418462657fd148a76711d18b"
+        },
+        "data_channels_extra": {
+          "attributes": {},
+          "shape": [
+            2,
+            2,
+            2,
+            3,
+            2,
+            2
+          ],
+          "dtype": "|u1",
+          "maxshape": [
+            null,
+            2,
+            2,
+            3,
+            2,
+            2
+          ],
+          "chunks": [
+            1,
+            2,
+            2,
+            3,
+            2,
+            2
+          ],
+          "compression": null,
+          "sha256": "fe97610af05bf4ade6b7f752674d0cf21b2f299f7b939a4d933a8394e9fd2806"
+        },
+        "thumbnail": {
+          "attributes": {},
+          "shape": [
+            1
+          ],
+          "dtype": "|O",
+          "maxshape": [
+            1
+          ],
+          "chunks": null,
+          "compression": null,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "scan_registers": [
+        {
+          "detector_49_channel_mode_enable": true
+        },
+        {
+          "time_bin_dwell_cycles": 100,
+          "max_time_bins_per_pixel": 2,
+          "tag_x_clock_invert": true,
+          "wait_laser_startup_cycles": 40000000,
+          "wait_post_frame_cycles": 40000000,
+          "wait_laser_first_time_only_enable": false,
+          "max_circular_point": 1,
+          "max_circular_repetition": 1,
+          "circular_scan_enable": false,
+          "dummy_data_enable": false,
+          "laser_excitation_sequence": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "slave_mode_external_source_selector": 0,
+          "slave_mode_enable": false,
+          "spad_vr0_enable": false,
+          "spad_vr1_enable": false,
+          "xy_snake_scan_enable": true,
+          "z_snake_scan_enable": true,
+          "dfd_laser_sync_debug_enable": false,
+          "axis_calibration_volts_per_step": [
+            0.8333333333333334,
+            1.1666666666666667,
+            1.125
+          ],
+          "axis_start_offset_volts": [
+            0.1,
+            1.5333333333333332,
+            -1.825
+          ],
+          "max_pixel": 3,
+          "max_line": 2,
+          "max_frame": 2,
+          "max_repetition": 2,
+          "laser_1_enable": false,
+          "laser_2_enable": false,
+          "laser_3_enable": false,
+          "laser_4_enable": false,
+          "dfd_trigger_selector": 5
+        }
+      ]
+    },
+    "channels_25_dfd_True_snake_True_raw_False": {
+      "h5": {
+        "/": {
+          "attributes": {
+            "comment": "HDF5 compatibility fixture",
+            "data_format_version": "0.0.1",
+            "default": "data"
+          }
+        },
+        "configurationFPGA": {
+          "attributes": {
+            "#circular_points": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#circular_rep": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#frames": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "#lines": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "#pixels": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "#repetition": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "#timebinsPerPixel": {
+              "dtype": "<i8",
+              "value": 6
+            },
+            "CalibrationFactors(V/step)": {
+              "dtype": "<f8",
+              "shape": [
+                3
+              ],
+              "value": [
+                0.1,
+                0.2,
+                0.5
+              ]
+            },
+            "Cx": {
+              "dtype": "<i8",
+              "value": 40
+            },
+            "LaserEnable0": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserEnable1": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "LaserEnable2": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserEnable3": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "LaserForcePulsing": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserOffAfterMeasurement": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "Offset/StartValue (V)": {
+              "dtype": "<f8",
+              "shape": [
+                3
+              ],
+              "value": [
+                1.0,
+                2.0,
+                3.0
+              ]
+            },
+            "SlaveMode": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "WaitOnlyFirstTime": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "snake": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "snake_z": {
+              "dtype": "|b1",
+              "value": true
+            }
+          }
+        },
+        "configurationGUI": {
+          "attributes": {
+            "comment": "after acquisition",
+            "custom": "{'future': 'retained'}",
+            "nframe": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "nrep": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "nx": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "ny": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "spad_number_of_channels": "25"
+          }
+        },
+        "configurationGUI_beforeStart": {
+          "attributes": {
+            "custom": "{'future': 'retained'}",
+            "nframe": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "nrep": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "nx": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "ny": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "spad_number_of_channels": "25"
+          }
+        },
+        "configurationSpadFCSmanager": {
+          "attributes": {
+            "#circular_points": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#circular_rep": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#frames": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#lines": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "#pixels": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "#repetition": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "#timebinsPerPixel": {
+              "dtype": "<i8",
+              "value": 6
+            },
+            "CalibrationFactors(V/step)": {
+              "dtype": "<f8",
+              "shape": [
+                3
+              ],
+              "value": [
+                0.1,
+                0.2,
+                0.5
+              ]
+            },
+            "Cx": {
+              "dtype": "<i8",
+              "value": 40
+            },
+            "LaserEnable0": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserEnable1": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "LaserEnable2": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserEnable3": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "LaserForcePulsing": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserOffAfterMeasurement": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "Offset/StartValue (V)": {
+              "dtype": "<f8",
+              "shape": [
+                3
+              ],
+              "value": [
+                1.0,
+                2.0,
+                3.0
+              ]
+            },
+            "Run": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "SlaveMode": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "WaitOnlyFirstTime": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "snake": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "snake_z": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "stop": {
+              "dtype": "|b1",
+              "value": false
+            }
+          }
+        },
+        "data": {
+          "attributes": {},
+          "shape": [
+            2,
+            2,
+            2,
+            3,
+            6,
+            25
+          ],
+          "dtype": "<u2",
+          "maxshape": [
+            null,
+            2,
+            2,
+            3,
+            6,
+            25
+          ],
+          "chunks": [
+            1,
+            2,
+            2,
+            3,
+            6,
+            25
+          ],
+          "compression": null,
+          "sha256": "999a1a27ecad0ebf3fd3b893e901cbe09ebf4013654ba9197eb3941f19d32c18"
+        },
+        "data_analog": {
+          "attributes": {},
+          "shape": [
+            2,
+            2,
+            2,
+            3,
+            6,
+            2
+          ],
+          "dtype": "<i4",
+          "maxshape": [
+            null,
+            2,
+            2,
+            3,
+            6,
+            2
+          ],
+          "chunks": [
+            1,
+            2,
+            2,
+            3,
+            6,
+            2
+          ],
+          "compression": null,
+          "sha256": "bf12033d2baf28c1ab24beb4b9500166e4b9e0c3b568171d5c9ea15edee5f676"
+        },
+        "data_channels_extra": {
+          "attributes": {},
+          "shape": [
+            2,
+            2,
+            2,
+            3,
+            6,
+            2
+          ],
+          "dtype": "|u1",
+          "maxshape": [
+            null,
+            2,
+            2,
+            3,
+            6,
+            2
+          ],
+          "chunks": [
+            1,
+            2,
+            2,
+            3,
+            6,
+            2
+          ],
+          "compression": null,
+          "sha256": "3168bcf0883da2134bbe5907934a8bc8382e30301fbf8a4c01876b37315ac289"
+        },
+        "thumbnail": {
+          "attributes": {},
+          "shape": [
+            1
+          ],
+          "dtype": "|O",
+          "maxshape": [
+            1
+          ],
+          "chunks": null,
+          "compression": null,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "scan_registers": [
+        {
+          "detector_49_channel_mode_enable": false
+        },
+        {
+          "time_bin_dwell_cycles": 100,
+          "max_time_bins_per_pixel": 6,
+          "tag_x_clock_invert": true,
+          "wait_laser_startup_cycles": 40000000,
+          "wait_post_frame_cycles": 40000000,
+          "wait_laser_first_time_only_enable": false,
+          "max_circular_point": 1,
+          "max_circular_repetition": 1,
+          "circular_scan_enable": true,
+          "dummy_data_enable": false,
+          "laser_excitation_sequence": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "slave_mode_external_source_selector": 0,
+          "slave_mode_enable": false,
+          "spad_vr0_enable": false,
+          "spad_vr1_enable": false,
+          "xy_snake_scan_enable": true,
+          "z_snake_scan_enable": true,
+          "dfd_laser_sync_debug_enable": false,
+          "axis_calibration_volts_per_step": [
+            0.8333333333333334,
+            1.1666666666666667,
+            1.125
+          ],
+          "axis_start_offset_volts": [
+            0.1,
+            1.5333333333333332,
+            -1.825
+          ],
+          "max_pixel": 3,
+          "max_line": 2,
+          "max_frame": 2,
+          "max_repetition": 2,
+          "laser_1_enable": false,
+          "laser_2_enable": false,
+          "laser_3_enable": false,
+          "laser_4_enable": false,
+          "dfd_trigger_selector": 5
+        }
+      ]
+    },
+    "channels_25_dfd_False_snake_False_raw_True": {
+      "h5": {
+        "/": {
+          "attributes": {
+            "comment": "HDF5 compatibility fixture",
+            "data_format_version": "0.0.1",
+            "default": "data"
+          }
+        },
+        "configurationFPGA": {
+          "attributes": {
+            "#circular_points": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#circular_rep": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#frames": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "#lines": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "#pixels": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "#repetition": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "#timebinsPerPixel": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "CalibrationFactors(V/step)": {
+              "dtype": "<f8",
+              "shape": [
+                3
+              ],
+              "value": [
+                0.1,
+                0.2,
+                0.5
+              ]
+            },
+            "Cx": {
+              "dtype": "<i8",
+              "value": 40
+            },
+            "LaserEnable0": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserEnable1": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "LaserEnable2": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserEnable3": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "LaserForcePulsing": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserOffAfterMeasurement": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "Offset/StartValue (V)": {
+              "dtype": "<f8",
+              "shape": [
+                3
+              ],
+              "value": [
+                1.0,
+                2.0,
+                3.0
+              ]
+            },
+            "SlaveMode": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "WaitOnlyFirstTime": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "snake": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "snake_z": {
+              "dtype": "|b1",
+              "value": false
+            }
+          }
+        },
+        "configurationGUI": {
+          "attributes": {
+            "comment": "after acquisition",
+            "custom": "{'future': 'retained'}",
+            "nframe": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "nrep": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "nx": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "ny": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "spad_number_of_channels": "25"
+          }
+        },
+        "configurationGUI_beforeStart": {
+          "attributes": {
+            "custom": "{'future': 'retained'}",
+            "nframe": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "nrep": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "nx": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "ny": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "spad_number_of_channels": "25"
+          }
+        },
+        "configurationSpadFCSmanager": {
+          "attributes": {
+            "#circular_points": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#circular_rep": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#frames": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "#lines": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "#pixels": {
+              "dtype": "<i8",
+              "value": 3
+            },
+            "#repetition": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "#timebinsPerPixel": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "CalibrationFactors(V/step)": {
+              "dtype": "<f8",
+              "shape": [
+                3
+              ],
+              "value": [
+                0.1,
+                0.2,
+                0.5
+              ]
+            },
+            "Cx": {
+              "dtype": "<i8",
+              "value": 40
+            },
+            "LaserEnable0": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserEnable1": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "LaserEnable2": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserEnable3": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "LaserForcePulsing": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "LaserOffAfterMeasurement": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "Offset/StartValue (V)": {
+              "dtype": "<f8",
+              "shape": [
+                3
+              ],
+              "value": [
+                1.0,
+                2.0,
+                3.5
+              ]
+            },
+            "Run": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "SlaveMode": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "WaitOnlyFirstTime": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "snake": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "snake_z": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "stop": {
+              "dtype": "|b1",
+              "value": false
+            }
+          }
+        },
+        "rawStreamAcquisition": {
+          "attributes": {
+            "analog_actual_bytes_on_disk": {
+              "dtype": "<i8",
+              "value": 384
+            },
+            "analog_expected_bytes": {
+              "dtype": "<i8",
+              "value": 384
+            },
+            "analog_expected_words": {
+              "dtype": "<i8",
+              "value": 48
+            },
+            "analog_fifo_present": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "analog_raw_bytes": {
+              "dtype": "<i8",
+              "value": 384
+            },
+            "analog_raw_file": "stream_out_aux.raw",
+            "analog_words_per_sample": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "clk_multiplier": {
+              "dtype": "<i8",
+              "value": 1
+            },
+            "clock_base_mhz": {
+              "dtype": "<i8",
+              "value": 40
+            },
+            "dfd_activate": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "dfd_shift": {
+              "dtype": "<i8",
+              "value": 0
+            },
+            "digital_actual_bytes_on_disk": {
+              "dtype": "<i8",
+              "value": 768
+            },
+            "digital_channels": {
+              "dtype": "<i8",
+              "value": 25
+            },
+            "digital_expected_bytes": {
+              "dtype": "<i8",
+              "value": 768
+            },
+            "digital_expected_words": {
+              "dtype": "<i8",
+              "value": 96
+            },
+            "digital_fifo_present": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "digital_raw_bytes": {
+              "dtype": "<i8",
+              "value": 768
+            },
+            "digital_raw_file": "stream_out_main.raw",
+            "digital_words_per_sample": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "effective_timebins_per_pixel": {
+              "dtype": "<i8",
+              "value": 2
+            },
+            "enabled": {
+              "dtype": "|b1",
+              "value": true
+            },
+            "raw_writer_error": "",
+            "raw_writer_stop_reason": "expected_words_reached",
+            "snake_walk_xy": {
+              "dtype": "|b1",
+              "value": false
+            },
+            "snake_walk_z": {
+              "dtype": "|b1",
+              "value": false
+            }
+          }
+        }
+      },
+      "scan_registers": [
+        {
+          "detector_49_channel_mode_enable": false
+        },
+        {
+          "time_bin_dwell_cycles": 100,
+          "max_time_bins_per_pixel": 2,
+          "tag_x_clock_invert": true,
+          "wait_laser_startup_cycles": 40000000,
+          "wait_post_frame_cycles": 40000000,
+          "wait_laser_first_time_only_enable": false,
+          "max_circular_point": 1,
+          "max_circular_repetition": 1,
+          "circular_scan_enable": false,
+          "dummy_data_enable": false,
+          "laser_excitation_sequence": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "slave_mode_external_source_selector": 0,
+          "slave_mode_enable": false,
+          "spad_vr0_enable": false,
+          "spad_vr1_enable": false,
+          "xy_snake_scan_enable": false,
+          "z_snake_scan_enable": false,
+          "dfd_laser_sync_debug_enable": false,
+          "axis_calibration_volts_per_step": [
+            0.8333333333333334,
+            1.1666666666666667,
+            1.125
+          ],
+          "axis_start_offset_volts": [
+            0.1,
+            1.5333333333333332,
+            -1.825
+          ],
+          "max_pixel": 3,
+          "max_line": 2,
+          "max_frame": 2,
+          "max_repetition": 2,
+          "laser_1_enable": false,
+          "laser_2_enable": false,
+          "laser_3_enable": false,
+          "laser_4_enable": false,
+          "dfd_trigger_selector": 5
+        }
+      ]
+    }
+  }
+}

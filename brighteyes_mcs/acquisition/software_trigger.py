@@ -54,10 +54,10 @@ class SoftwareTriggerSession:
     def arm(self):
         if self.state != "preparing":
             return
-        if not self.manager.shared_dict.get("software_trigger_worker_ready", False):
+        if not self.manager.worker_ready():
             return
         if (not self.needs_receiver_ready or
-                self.manager.shared_dict.get("software_trigger_receiver_ready", 0) > self.issued):
+                self.manager.scientific_state.progress.software_trigger_receiver_ready > self.issued):
             self.state = "armed"
 
     def frame_offsets(self):
@@ -124,14 +124,14 @@ class SoftwareTriggerSession:
 
     def received_frames(self):
         if self.needs_receiver_ready:
-            return self.manager.shared_dict.get("software_trigger_frames_stream_out_main", 0)
+            return self.manager.scientific_state.progress.software_trigger_frames_stream_out_main
         counts = []
         for fifo in self.manager.activated_fifos_list:
             if self.manager.raw_stream_mode:
-                counts.append(self.manager.loc_acquired[fifo].value //
+                counts.append(self.manager.getCurrentAcquistionElement(fifo) //
                               self.manager.getExpectedFifoElementsPerFrame(fifo))
             else:
-                counts.append(self.manager.shared_dict.get(f"software_trigger_frames_{fifo}", 0))
+                counts.append(getattr(self.manager.scientific_state.progress, f"software_trigger_frames_{fifo}"))
         return min(counts, default=0)
 
     def poll(self):

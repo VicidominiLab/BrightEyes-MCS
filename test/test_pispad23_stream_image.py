@@ -1,6 +1,7 @@
 """Protocol validation uses local sockets only."""
 
 from types import SimpleNamespace
+from brighteyes_mcs.acquisition.processing_requests import ProcessingState
 
 import numpy as np
 import pytest
@@ -26,7 +27,7 @@ def test_timestamp_detector_controls_fpga_without_intensity_receiver():
     assert not isinstance(pipeline, PISPAD23DetectorPipeline)
     assert pipeline.detector_model == model
     assert pipeline.make_receiver_process(None, None, None) is None
-    worker = pipeline.make_acquisition_loop(SimpleNamespace(dim_x=3, dim_y=2, shared_dict={}, shared_objects={}), True)
+    worker = pipeline.make_acquisition_loop(SimpleNamespace(dim_x=3, dim_y=2, startup_settings={}, shared_objects={}, processing_state=ProcessingState()), True)
     assert worker is not None
     assert pipeline.make_raw_stream_writer(None, None) is None
     registers = {"max_pixel": 3, "max_line": 2, "max_frame": 1}
@@ -93,10 +94,10 @@ def test_microimage_snake_mapping_and_large_counts():
 
 
 def test_microimage_pipeline_publishes_channel_image_fingerprint_mask_and_repeat_counts():
-    from brighteyes_mcs.acquisition.shared_memory import SharedMemoryRegistry
+    from brighteyes_mcs.acquisition.preview_arrays import PreviewArrays
     from brighteyes_mcs.acquisition.preview import PreviewRepository
 
-    arrays = SharedMemoryRegistry().allocate_preview(
+    arrays = PreviewArrays().allocate_preview(
         dim_x=3, dim_y=2, dim_z=1, detector_dim=5,
         autocorrelation_maxx=2, trace_bins=2, dfd_bins=2,
     )

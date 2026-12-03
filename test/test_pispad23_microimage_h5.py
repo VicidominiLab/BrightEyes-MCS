@@ -3,6 +3,7 @@
 import h5py
 import numpy as np
 import pytest
+from brighteyes_mcs.acquisition.processing_requests import ProcessingState
 
 from brighteyes_mcs.storage.pispad23_microimage import MicroimageH5Writer
 from brighteyes_mcs.acquisition.detectors.pispad23.microimage import MicroimageSnapshot
@@ -18,7 +19,7 @@ def dwell(frame, x, y, value, flags=3):
 def test_pipeline_saves_only_acquisitions_and_uses_full_dwell_duration(tmp_path, preview):
     from types import SimpleNamespace
     acquisition = SimpleNamespace(dim_x=3, dim_y=2, dim_z=4, dim_rep=5,
-        shared_dict={}, shared_objects={}, filenameh5=str(tmp_path / "scan.h5"),
+        startup_settings={}, shared_objects={}, processing_state=ProcessingState(), filenameh5=str(tmp_path / "scan.h5"),
         time_resolution=10, timebins_per_pixel=100, circ_points=2, circ_repetition=3)
     worker = PISPAD23MicroimagePipeline().make_acquisition_loop(acquisition, preview)
     if preview:
@@ -101,8 +102,7 @@ def test_standard_writer_process_preserves_full_precision_and_reports_write_erro
     from brighteyes_mcs.storage.h5 import H5ManagerProcessClient
 
     client = H5ManagerProcessClient(**{
-        "command_queue": h5_writer.shared_objects["h5_command_queue"],
-        "response_queue": h5_writer.shared_objects["h5_response_queue"],
+        "service": h5_writer.shared_objects["storage_service"],
     })
     path = tmp_path / "process.h5"
     writer = MicroimageH5Writer(path, 1, 1, 1, 2, 0.01, manager=client)
@@ -128,8 +128,7 @@ def test_standard_writer_rejects_an_existing_output_without_overwriting(tmp_path
 
     path = tmp_path / "keep.h5"
     path.write_bytes(b"existing acquisition")
-    client = H5ManagerProcessClient(h5_writer.shared_objects["h5_command_queue"],
-                                    h5_writer.shared_objects["h5_response_queue"])
+    client = H5ManagerProcessClient(h5_writer.shared_objects["storage_service"])
     try:
         with pytest.raises(RuntimeError):
             MicroimageH5Writer(path, 1, 1, 1, 1, 0.01, manager=client)

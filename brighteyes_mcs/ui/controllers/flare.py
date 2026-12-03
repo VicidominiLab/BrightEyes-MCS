@@ -3,11 +3,10 @@
 from datetime import datetime
 import json
 import logging
-import multiprocessing
-import os
 import queue
+import uuid
 import time
-from concurrent.futures import ProcessPoolExecutor
+from ...acquisition.flare_service import FlareService
 from pathlib import Path
 
 import numpy as np
@@ -21,8 +20,13 @@ from ...acquisition.detectors.flare.config import (
 from ...acquisition.detectors.flare.controls import FlareLiveControls
 from ...acquisition.detectors.flare.dfd import sequence_from_gui, REFERENCE_FACTOR, preview_hcl
 from ...acquisition.detectors.flare.dfd_format import pack_sequence
-from ...acquisition.detectors.models import detector_uses_flare
-from ...acquisition.flare_worker import FlareTask, initialize_worker
+from ...acquisition.detectors.models import (
+    detector_uses_flare, detector_uses_pispad23_timestamp, detector_uses_spad_pipeline,
+)
+from ...acquisition.flare_worker import FlareTask
+from ...acquisition.preview_settings import PreviewSettings
+from ...acquisition.ipc_records import SessionControl
+from ...acquisition.managed_scan import ManagedScan
 from ...hardware.flare import decode_firmware_version, decode_firmware_timestamp
 from .flare_job import FlareJob
 
@@ -52,12 +56,18 @@ class FlareController(QObject):
         self.job = None
         self.register_jobs = set()
         self.run_job = None
+        self._managed_drain_timer = QTimer(self)
+        self._managed_drain_timer.setSingleShot(True)
+        self._managed_drain_timer.timeout.connect(self._managed_drain_expired)
+        self._managed_drain_callback = None
         self.conversion_job = None
         self.live_job = None
         self.live_controls = FlareLiveControls()
         self._process_pool = None
         self._pool_failed = False
         self._pending_reset = False
+        self._reset_after_failure = False
+        self._saturation_bits = None
         self._ipc_manager = None
         self._cancel = None
         self._display = None
@@ -151,29 +161,19 @@ class FlareController(QObject):
     def _ensure_processes(self):
         if self._process_pool is not None and not self._pool_failed:
             return
-        context = multiprocessing.get_context("spawn")
         if self._process_pool is not None:
             self._process_pool.shutdown(wait=False, cancel_futures=True)
-        if self._ipc_manager is None:
-            self._ipc_manager = context.Manager()
-        previous = self.live_controls
-        # A dead process may have held the old I/O lock. Retain desired values
-        # but create fresh locks so an explicit Stop/Reset can still proceed.
-        self.live_controls = FlareLiveControls(self._ipc_manager)
-        self.live_controls.request(dict(previous._requested), geometry=previous._geometry)
-        if self._log_mailbox is None:
-            self._log_mailbox = self._ipc_manager.Queue(maxsize=256)
-        self._process_pool = ProcessPoolExecutor(
-            max_workers=3, mp_context=context, initializer=initialize_worker,
-            initargs=(self._log_mailbox,),
-        )
+        self._process_pool = FlareService(self.live_controls)
         self._pool_failed = False
         self._log_timer.start()
 
     def _drain_worker_logs(self):
         for _ in range(32):
             try:
-                message = self._log_mailbox.get_nowait()
+                if self._process_pool is None:
+                    break
+                self._process_pool.poll()
+                message = self._process_pool.get_log_nowait()
             except queue.Empty:
                 break
             if self.selected:
@@ -225,6 +225,10 @@ class FlareController(QObject):
             widths = firmware.get(name, [32]) if firmware else (8, 16, 32)
             for index in range(combo.count()):
                 combo.model().item(index).setEnabled(int(combo.itemText(index)) in widths)
+            if firmware and int(combo.currentText()) not in widths:
+                blocker = QSignalBlocker(combo)
+                combo.setCurrentText(str(min(widths)))
+                del blocker
             bits = int(combo.currentText())
             limits.append(f"{caption}: {bits} bits, maximum {(1 << bits) - 1:,}")
         self.ui.label_flare_count_width_status.setText(
@@ -290,6 +294,16 @@ class FlareController(QObject):
         self.selected = selected
         if selected:
             self._display_geometry = None
+            self.last_snapshot = None
+            columns = max(1, int(self.ui.spinBox_nx.value()))
+            rows = max(1, int(self.ui.spinBox_ny.value()))
+            self.window.currentImage = np.zeros((rows, columns), dtype=np.uint64)
+            self.window.currentImage_pixels = np.asarray(
+                [columns, rows, self.ui.spinBox_nframe.value()]
+            )
+            image_view = getattr(self.window, "im_widget", None)
+            if image_view is not None:
+                image_view.clear()
             self._clock_label = self.ui.label_120.text()
             self.ui.label_120.setText("Clock Base 40M x")
             for name, value in (("spinBox_DFD_nbins", 91), ("spinBox_clk_base_multiplier", 1)):
@@ -300,9 +314,8 @@ class FlareController(QObject):
                 widget.setEnabled(False)
                 widget.setToolTip("Flare's current DFD clock profile is fixed at 40 MHz, 91 phase bins and six sequence slots")
             self.window.DFD_nbins = 91
-            # The worker pool can outlive detector selection (or already exist
-            # for RAW conversion). Its tasks still need process-shared locks.
-            self.live_controls = FlareLiveControls(self._ipc_manager)
+            # The device service and its request record survive mode selection.
+            self.live_controls.discard_pending()
             for logger in self.loggers:
                 logger.addHandler(self.bridge)
             # Keep prior enablement to restore legacy controls exactly on exit.
@@ -338,12 +351,12 @@ class FlareController(QObject):
             for name, enabled in self._disabled.items():
                 getattr(self.ui, name).setEnabled(enabled)
             self._disabled.clear()
-        self.ui.label_flare_status.setText(
-            "Disconnected. Slave acquisition awaits external-timing firmware."
-        )
+        self.ui.label_flare_status.setText("Disconnected")
         self.window.trace_parameters_changed()
         if self.selected:
             self.update_display()
+            if getattr(self.window, "im_widget", None) is not None:
+                self.plot_image(fit_view=True)
             if self.ui.checkBox_DFD.isChecked():
                 self._start_reference_write()
         else:
@@ -445,8 +458,7 @@ class FlareController(QObject):
         if (
             self.selected
             and self.connected
-            and not (self.preview and not self.stopping)
-            and not (self.run_job and self.run_job.isRunning())
+            and not self._acquisition_active()
         ):
             self.diagnostic("status")
 
@@ -540,6 +552,12 @@ class FlareController(QObject):
             self._preserve_view = True
 
     def _start_live_write(self):
+        selector = getattr(self.ui, "scan_selector", None)
+        if selector is not None and (
+            selector.route.external_flare or selector.route.scan_only_flare or selector.route.unavailable
+        ):
+            self.live_controls.discard_pending()
+            return
         if (
             not self.selected or not self.live_controls.has_pending()
             or (self.live_job and self.live_job.isRunning())
@@ -585,6 +603,9 @@ class FlareController(QObject):
         )
 
     def _busy(self, active):
+        sync_outputs = getattr(self.ui, "flare_sync_outputs", None)
+        if sync_outputs is not None:
+            sync_outputs.setEnabled(not active)
         for name in (
             "pushButton_previewStart",
             "pushButton_previewConfiguredRepetitions",
@@ -661,7 +682,7 @@ class FlareController(QObject):
     def reset_trace(self):
         self._trace_reset_generation += 1
         if self._display is not None:
-            self._display["trace_reset_generation"] = self._trace_reset_generation
+            self._display.reset_trace(self._trace_reset_generation)
         self.window.trace_widget.clear()
         self.window.trace_dfd_widget.clear()
         if self.last_snapshot is not None:
@@ -709,7 +730,7 @@ class FlareController(QObject):
                 trace_reset_generation=self._trace_reset_generation,
             )
             if values != self._display_values:
-                self._display.update(values)
+                self._display.publish(**values)
                 self._display_values = values
         else:
             self._display_values = None
@@ -764,7 +785,10 @@ class FlareController(QObject):
         else:
             self.job = job
         job.result.connect(self._diagnostic_result)
-        self.ui.comboBox_detector_model.setEnabled(False)
+        # A status query is a read-only heartbeat and must never blink the
+        # detector-model selector; only disable it for mutating requests.
+        if action != "status":
+            self.ui.comboBox_detector_model.setEnabled(False)
         job.finished.connect(lambda job=job: self._diagnostic_finished(job))
         job.start()
 
@@ -809,6 +833,7 @@ class FlareController(QObject):
             return
         if result["action"] == "reset":
             self._busy_failures.clear()
+            self._outputs_were_reset()
             self.ui.statusBar.showMessage("Flare reset completed. You can start Preview again.", 15000)
         values = result["result"] if result["action"] == "read_all" else {}
         if result["action"] in ("read", "write"):
@@ -849,6 +874,83 @@ class FlareController(QObject):
         )
         self.ui.pushButton_flare_write.setEnabled(True)
 
+    def prepare_managed_scan(self, values, complete):
+        """Freeze the scanner request before arming the detector."""
+        from dataclasses import replace
+
+        if self.job and self.job.isRunning():
+            raise RuntimeError("Wait for the Flare control request before arming the detector.")
+        values = dict(values, dfd_enable=False, slave_mode_enable=False)
+        for i in range(4):
+            values[f"laser_{i + 1}_enable"] = getattr(self.ui, f"checkBox_laser{i}").isChecked()
+        settings = replace(self.settings(), mode="master")
+        sync = self.ui.flare_sync_outputs.settings()
+        detector = values.get("detector_model")
+        if detector_uses_spad_pipeline(detector):
+            required = 1
+        elif detector_uses_pispad23_timestamp(detector):
+            required = 7
+        else:
+            if not self.ui.checkBox_pispad23_external_frame.isChecked():
+                raise ValueError("Enable the PI intensity external frame clock for a coordinated Flare scan.")
+            required = 4
+            values["pi_intensity_dwell_us"] = self.ui.doubleSpinBox_pispad23_intensity_dwell.value()
+            if values["pi_intensity_dwell_us"] == 0:
+                required |= 1
+        if sync.sync_output_enable & required != required:
+            raise ValueError("Enable the required wired Flare timing outputs in Config / FPGA / Kria Flare.")
+        self.live_controls.discard_pending()
+        return ManagedScan(
+            lambda done: self._start_managed_scan(settings, values, sync, done), self.stop, complete,
+            wait_for_drain=self._wait_for_managed_drain, cancel_drain=self._cancel_managed_drain,
+        )
+
+    def _wait_for_managed_drain(self, callback):
+        self._managed_drain_callback = callback
+        self._managed_drain_timer.start(30000)
+
+    def _cancel_managed_drain(self):
+        self._managed_drain_timer.stop()
+        self._managed_drain_callback = None
+
+    def _managed_drain_expired(self):
+        callback = self._managed_drain_callback
+        self._managed_drain_callback = None
+        if callback is not None:
+            callback()
+
+    def _start_managed_scan(self, settings, values, sync, done):
+        if self.run_job and self.run_job.isRunning():
+            raise RuntimeError("A Flare run is already active.")
+        epoch = uuid.uuid4().hex
+        cancel = SessionControl.allocate("mcs-flare-control-" + epoch, epoch)
+
+        def cleanup():
+            self._cancel = None
+            cancel.close()
+            SessionControl.unlink("mcs-flare-control-" + epoch)
+
+        try:
+            task = self._task("acquire", settings, values=values, preview=False, dummy=False,
+                              scan_only=True, sync_outputs=sync, cancel=cancel)
+            job = FlareJob(task, self)
+        except Exception:
+            cleanup()
+            raise
+
+        def finished(result, error):
+            self.run_job = None
+            cleanup()
+            job.deleteLater()
+            if not (result and result.get("complete")):
+                error = error or (result or {}).get("error") or "Flare scan did not complete."
+            done(error)
+
+        self._cancel = cancel
+        self.run_job = job
+        job.result.connect(finished)
+        job.start()
+
     def begin(self, preview=False, *, continuing=False):
         plugin_manager = getattr(self.window, "plugin_manager", None)
         if not continuing and plugin_manager is not None and plugin_manager.run_active is True:
@@ -860,6 +962,17 @@ class FlareController(QObject):
             return
         try:
             settings = self.settings()
+            selector = getattr(self.ui, "scan_selector", None)
+            route = selector.route if selector is not None else None
+            if route is not None and route.unavailable:
+                raise ValueError(route.unavailable)
+            scan_only = route is not None and route.scan_only_flare
+            external_timing = route is not None and route.external_flare
+            sync_widget = getattr(self.ui, "flare_sync_outputs", None)
+            sync_outputs = sync_widget.settings() if scan_only and sync_widget is not None else None
+            if route is not None and settings.mode != "master":
+                from dataclasses import replace
+                settings = replace(settings, mode="master")
             if getattr(self.window, "runBatchFCS", False) is True:
                 raise ValueError("Flare batch acquisition is not yet supported")
             if settings.mode == "slave":
@@ -887,6 +1000,12 @@ class FlareController(QObject):
                 )
             values = dict(self.window.getGUI_data())
             values["dfd_enable"] = self.ui.checkBox_DFD.isChecked()
+            if (scan_only or external_timing) and values["dfd_enable"]:
+                raise ValueError("This Flare route requires DFD to be disabled")
+            if external_timing and (values.get("circular_active") or values["timebin_per_pixel"] != 1
+                                    or self.ui.checkBox_snake.isChecked()
+                                    or self.ui.checkBox_snake_z.isChecked()):
+                raise ValueError("External Flare capture requires raster geometry and one bin per pixel")
             values[REFERENCE_FACTOR] = self.ui.spinBox_flare_reference_decimation.value()
             for i in range(4):
                 values[f"laser_{i + 1}_enable"] = getattr(self.ui, f"checkBox_laser{i}").isChecked()
@@ -912,7 +1031,7 @@ class FlareController(QObject):
                 self.window.define_circular(int(values["circular_points"]))
                 for axis in "xyz":
                     values[f"circular_scan_{axis}_volts"] = getattr(self.window, f"{axis.upper()}_array").tolist()
-            filename = None if preview else self.window.defineFilename()
+            filename = None if preview or scan_only else self.window.defineFilename()
             if filename:
                 path = Path(filename)
                 if any(
@@ -940,28 +1059,34 @@ class FlareController(QObject):
                 f"laser_{index + 1}_enable": 1 for index in range(4)
                 if getattr(self.ui, f"checkBox_laser{index}").isChecked()
             })
-            if values["dfd_enable"] or self._modern_scan():
+            if values["dfd_enable"] or self._modern_scan() or scan_only or external_timing:
                 self.live_controls.discard_pending()
             else:
                 self.live_controls.request(registers, geometry=values)
             self._ensure_processes()
-            cancel = self._ipc_manager.Event()
-            display = self._ipc_manager.dict(
+            cancel = SessionControl.allocate("mcs-flare-control-"+uuid.uuid4().hex, uuid.uuid4().hex)
+            display = PreviewSettings.allocate(
                 channels=self.display_channels,
                 lifetime_estimator=self.window.getLifetimeEstimator(),
                 trace_bin_seconds=self.ui.doubleSpinBox_binsize.value() * 1e-3,
                 trace_history_seconds=self.ui.doubleSpinBox_maxlength.value(),
                 trace_reset_generation=self._trace_reset_generation,
             )
-            snapshots = self._ipc_manager.Queue(maxsize=1)
-            if values["dfd_enable"] and os.environ.get("MCS_FLARE_SHARED_BOX") == "1":
-                from ...acquisition.flare_shared_preview import SharedDfdSnapshots
-                snapshots = SharedDfdSnapshots(self._ipc_manager, (values["ny"], values["nx"]))
+            from ...acquisition.stream_snapshots import SnapshotStream
+            snapshots = None if scan_only else SnapshotStream((values["ny"], values["nx"]), dfd=values["dfd_enable"])
             plugin_manager = getattr(self.window, "plugin_manager", None)
             if plugin_manager is not None and not continuing:
                 self._busy(True)
                 plugin_manager.prepare_run(preview)
         except Exception as error:
+            if locals().get("snapshots") is not None:
+                snapshots.close()
+            if "display" in locals() and isinstance(display, PreviewSettings):
+                display.dispose()
+            if "cancel" in locals() and isinstance(cancel, SessionControl):
+                name = cancel.name
+                cancel.close()
+                SessionControl.unlink(name)
             plugin_manager = getattr(self.window, "plugin_manager", None)
             if plugin_manager is not None:
                 plugin_manager.finish_run()
@@ -1009,6 +1134,7 @@ class FlareController(QObject):
             if sync_correction:
                 sync_correction()
             if not continuing_preview:
+                self._saturation_bits = None
                 self.window._set_program_state(
                     self.window.PROGRAM_STATE_PREVIEW if preview else self.window.PROGRAM_STATE_ACQUISITION,
                     "flare_started",
@@ -1042,6 +1168,8 @@ class FlareController(QObject):
                 initial_preview=initial_preview,
                 cancel=self._cancel, display=self._display,
                 snapshots=snapshots,
+                scan_only=scan_only, external_timing=external_timing,
+                sync_outputs=sync_outputs,
             )
             self.run_job = FlareJob(task, self)
             self.run_job.snapshot.connect(self.render)
@@ -1059,6 +1187,22 @@ class FlareController(QObject):
             self.ui.statusBar.showMessage(str(error), 15000)
 
     def render(self, snapshot):
+        if snapshot.get("waiting_for_external_timing"):
+            message = "Flare armed, waiting for external timing"
+            self.ui.label_flare_status.setText(message)
+            self.ui.statusBar.showMessage(message)
+            return
+        if self.ui.label_flare_status.text() == "Flare armed, waiting for external timing":
+            message = "Flare receiving external timing (nominal dwell)"
+            self.ui.label_flare_status.setText(message)
+            self.ui.statusBar.showMessage(message)
+        if "dma_packet_bins" in snapshot:
+            unit = "records" if "dfd_layout" in snapshot else "bins"
+            self.ui.spinBox_flare_packet_bins.setSpecialValueText(
+                f"Auto ({snapshot['dma_packet_bins']} {unit})"
+            )
+        if np.any(snapshot.get("fingerprint_saturation", [])):
+            self._saturation_bits = snapshot.get("count_bits", 32)
         previous_geometry = (self.last_snapshot or {}).get("geometry")
         geometry = snapshot.get("geometry")
         fit_view = self._display_geometry is None and not self._preserve_view and geometry is not None and (
@@ -1221,9 +1365,24 @@ class FlareController(QObject):
 
     def _acquisition_result(self, result, error):
         self.runner = None
+        if isinstance(self._display, PreviewSettings):
+            self._display.dispose()
+        if isinstance(self._cancel, SessionControl):
+            name = self._cancel.name
+            self._cancel.close()
+            SessionControl.unlink(name)
         self._cancel = None
         self._display = None
         self.last_result = result
+        if result and (result.get("scan_only") or result.get("timing_source") == "external"):
+            self.stopping = True
+        if result and result.get("saturated"):
+            self._saturation_bits = result.get("count_bits", 32)
+        if result and result.get("outputs_reset"):
+            self._outputs_were_reset()
+        # A dead worker cannot run its own cleanup. Reset after its job has
+        # finished, using a new worker pool if the old one died.
+        self._reset_after_failure = bool(error and result is None and self._pool_failed)
         if result and result.get("discovery"):
             self._discovery = result["discovery"]
         message = error or (result.get("error") if result else "Flare acquisition failed")
@@ -1235,7 +1394,7 @@ class FlareController(QObject):
                 f"Capture {result.get('result')}; received {result.get('receiver_bytes', 0)} bytes; "
                 f"hardware DMA: {status.get('dma', {})}. "
                 + (
-                    "Inspect status; Stop or Reset is a separate action."
+                    "Reset could not be confirmed; use Reset to zero outputs."
                     if result.get("recovery_required")
                     else ""
                 )
@@ -1249,7 +1408,7 @@ class FlareController(QObject):
             plugin_manager.finish_run()
         if self.preview:
             self.stopping = True
-        if result and result.get("complete") and not self.preview:
+        if result and result.get("complete") and not self.preview and not result.get("scan_only"):
             filename = result.get("saved_filename", self.window.last_requested_filename)
             self.window.last_saved_filename = filename
             self.window.last_completed_filename = filename
@@ -1276,7 +1435,8 @@ class FlareController(QObject):
             recovery = bool(result and result.get("recovery_required"))
             self.ui.statusBar.showMessage(
                 ("Flare preview failed: " if self.preview else "Flare acquisition failed: ") + message
-                + (". Flare may still be busy; use Stop or Reset in the Flare tab." if recovery else ""),
+                + (". Reset could not be confirmed; use Reset in the Flare tab." if recovery else "")
+                + (". Outputs reset to zero." if result and result.get("outputs_reset") else ""),
                 0,
             )
             if "busy" in message.lower() or "errno=16" in message:
@@ -1288,6 +1448,24 @@ class FlareController(QObject):
         else:
             self._busy_failures.clear()
             self.ui.statusBar.showMessage("Flare acquisition complete", 15000)
+        if self._saturation_bits is not None:
+            bits = self._saturation_bits
+            advice = (f"Switch to {16 if bits == 8 else 32}-bit counters for the next run."
+                      if bits < 32 else "Reduce the integration time or photon rate.")
+            warning = f"Flare {bits}-bit counters saturated. {advice} Saturated counts cannot be recovered."
+            self.log(warning)
+            self.ui.label_flare_count_width_status.setText(warning)
+            self.ui.statusBar.showMessage(self.ui.statusBar.currentMessage() + " " + warning, 0)
+
+    def _outputs_were_reset(self):
+        self._live_timer.stop()
+        self.live_controls.safe_outputs()
+        for index in range(4):
+            widget = getattr(self.ui, f"checkBox_laser{index}")
+            blocker = QSignalBlocker(widget)
+            widget.setChecked(False)
+            del blocker
+        self.log("Flare reset completed; outputs zeroed and queued output writes cleared.")
 
     def _offer_reset(self):
         prompt = QMessageBox(self.window)
@@ -1317,6 +1495,13 @@ class FlareController(QObject):
         self.run_job = None
         if job is not None:
             job.deleteLater()
+        if self._reset_after_failure:
+            self._reset_after_failure = False
+            self._live_timer.stop()
+            self._ensure_processes()  # Replace any locks held by the dead worker.
+            self.live_controls.safe_outputs()
+            self.diagnostic("reset")
+            return
         if (
             self.preview
             and not self.stopping
@@ -1332,7 +1517,10 @@ class FlareController(QObject):
         self.stopping = True
         self._repeat.stop()
         if self._cancel is not None:
-            self._cancel.set()
+            if isinstance(self._cancel, SessionControl):
+                self._cancel.request(self._cancel.epoch, capture_enabled=False, cancel_requested=True)
+            else:
+                self._cancel.set()
         elif (
             self.preview
             and not (self.run_job and self.run_job.isRunning())
@@ -1343,6 +1531,7 @@ class FlareController(QObject):
     def close(self):
         if self._closed:
             return
+        self._cancel_managed_drain()
         self._pending_reset = False
         if self._reset_prompt is not None:
             self._reset_prompt.reject()
@@ -1362,10 +1551,8 @@ class FlareController(QObject):
         if self._process_pool is not None:
             self._process_pool.shutdown(wait=True, cancel_futures=True)
             self._process_pool = None
-        if self._ipc_manager is not None:
-            self._log_timer.stop()
-            self._ipc_manager.shutdown()
-            self._ipc_manager = None
+        self._log_timer.stop()
+        self.live_controls.close()
         for logger in self.loggers:
             logger.removeHandler(self.bridge)
         self._closed = True

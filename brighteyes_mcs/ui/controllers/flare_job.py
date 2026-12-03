@@ -72,6 +72,7 @@ class FlareJob(QObject):
         if self.metrics.enabled and now - self._last_metrics >= 1:
             log.info("Flare GUI metrics: %s", self.metrics.snapshot())
             self._last_metrics = now
+        self.parent()._process_pool.poll()
         self._drain_snapshot()
         if self.future is not None and not self.future.done():
             return
@@ -102,7 +103,11 @@ class FlareJob(QObject):
         started = time.monotonic()
         if self.future is not None:
             try:
-                self.future.result(timeout=milliseconds / 1000)
+                deadline = time.monotonic()+milliseconds/1000
+                while not self.future.done() and time.monotonic() < deadline:
+                    self.parent()._process_pool.poll()
+                    time.sleep(0.01)
+                self.future.result(timeout=0)
             except TimeoutError:
                 if not self.future.done():
                     return False

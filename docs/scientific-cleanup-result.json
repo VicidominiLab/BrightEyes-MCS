@@ -1,0 +1,26 @@
+{
+  "python": "3.13.0",
+  "numpy": "2.5.0",
+  "cases": {
+    "channels_25_snake_False": {
+      "sha256": "131d6931fbc2406c3713e3504c54a81eaae49896a2815f98dd43d75998ffd274",
+      "median_seconds": 0.006854599341750145,
+      "time_ratio": 0.9951075246719421
+    },
+    "channels_25_snake_True": {
+      "sha256": "f30a84098eb1257548be38690a4ed773649edf8a535ad2dba3f58b420e231d01",
+      "median_seconds": 0.007162200286984444,
+      "time_ratio": 0.936418982055921
+    },
+    "channels_49_snake_False": {
+      "sha256": "9b81601f930bf5fc9c96c2e1f672d69320fc9e04acfe9cb10cdd5275f8175626",
+      "median_seconds": 0.01429620012640953,
+      "time_ratio": 1.0513381140602245
+    },
+    "channels_49_snake_True": {
+      "sha256": "60fb3751614e761e6bba04e181550fd41492ed0d6c73285a117db53462b2eac5",
+      "median_seconds": 0.014889199286699295,
+      "time_ratio": 1.0234604263269327
+    }
+  }
+}

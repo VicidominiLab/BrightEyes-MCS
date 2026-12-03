@@ -7,7 +7,7 @@ name = "brighteyes-mcs"
 dynamic = ["version"]
 description = "Microscope control software for image-scanning microscopy"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE.md"]
 authors = [
@@ -31,7 +31,6 @@ classifiers = [
     "Operating System :: Microsoft :: Windows :: Windows 10",
     "Operating System :: Microsoft :: Windows :: Windows 11",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -40,6 +39,8 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Image Processing",
 ]
 dependencies = [
+    "sharedbox>=0.12.0,<0.13",
+    "cbor2>=6.1.5",
     "brighteyes-mcs-cylibs>=1.0.0",
     "brighteyes-mcs-reader>=0.1.0",
     "pyqtdarktheme==0.1.7",
@@ -53,7 +54,7 @@ dependencies = [
     "qtconsole",
     "psutil",
     "uvicorn",
-    "nifpga-fast-fifo-recv>=0.102.2",
+    "nifpga-fast-fifo-recv[streambox]>=0.103.0,<0.104",
     "matplotlib",
     "fastapi",
     "requests",
@@ -62,7 +63,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-flare-performance = ["sharedbox>=0.11.1; python_version >= '3.11'"]
+flare-performance = ["sharedbox>=0.12.0,<0.13; python_version >= '3.11'"]
 ao = ["pyserial"]
 flim = ["brighteyes-flim>=0.9.4"]
 pispad = ["brighteyes-pispad-libs>=0.3.4"]

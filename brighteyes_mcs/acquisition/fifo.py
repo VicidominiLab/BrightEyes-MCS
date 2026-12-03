@@ -1,101 +1,68 @@
 import nifpga
 import nifpga_fast_fifo_recv
-import numpy as np
-
-from brighteyes_mcs.logging_setup import logger
 
 
-class RustFastFifoReader:
-    def __init__(self, bitfile, list_fifo, chunk_digital=2, chunk_analog=4, requested_fifo_depth=10000, nifpga_addr="RIO0", delay_us=1):
-        self.fast_fifo_recv_inst = {}
-        logger.debug(list_fifo)
+
+def require_native_stream_support():
+    if not hasattr(nifpga_fast_fifo_recv, "NifpgaFastFifoRecvStreamBox"):
+        raise RuntimeError(
+            "The Rust FIFO backend requires nifpga-fast-fifo-recv[streambox]>=0.103.0,<0.104 "
+            "with SharedStream support and SharedBox 0.12.x. Install the published "
+            "Windows wheel for Python 3.11-3.14, or build with --features streambox."
+        )
 
 
-        # Obtaining the signature by using the standard python nifpga library
-        self.bitfile_reader = nifpga.Bitfile(bitfile)
-        bitfile_signature = self.bitfile_reader.signature
+class NativeStreamFifoReader:
+    """One native sender per active FIFO and acquisition epoch; no Python relay."""
 
-        self.bitfile_fifo_number = {
-            i: n for n, i in enumerate(self.bitfile_reader.fifos.keys())
-        }
-
-        for fifo in list_fifo:
-            if fifo == "stream_in":
-                continue
-
-            dma_read_buffer_size = (50 * requested_fifo_depth // 8) * 8
-            fifo_read_buffer_size = (requested_fifo_depth // 8) * 8
-            fifo_number = self.bitfile_fifo_number[fifo]
-
-            if fifo=="stream_out_aux":
-                delay = delay_us * 20
-                chunk = chunk_analog
-            else:
-                delay = delay_us
-                chunk = chunk_digital
-
-            configuration = {
-                "bitfile" : bitfile,
-                "signature" : bitfile_signature,
-                "ni_address" : nifpga_addr,
-                "run" : False,
-                "close_on_reset" : True,
-                "fifo" : fifo_number,
-                "dma_read_buffer_size" : dma_read_buffer_size,
-                "fifo_read_buffer_size" : fifo_read_buffer_size,
-                "min_packet" : chunk,
-                "delay_us" : delay,
-                "debug" : False
-                }
-
-            logger.debug("%s %s %s", "rust NI FIFO reader", fifo, configuration)
-
-            self.fast_fifo_recv_inst[fifo] = nifpga_fast_fifo_recv.NifpgaFastFifoRecv(
-                bitfile,
-                signature=bitfile_signature,
-                ni_address=nifpga_addr,
-                run=False,
-                close_on_reset=True,
-                fifo=fifo_number,
-                dma_buffer_size=dma_read_buffer_size,
-                fifo_reading_buffer=fifo_read_buffer_size,
-                min_packet=chunk,
-                delay_us=delay,
-                debug=False
-            )
-
-            logger.debug("%s %s", "RUST: %s" % fifo, self.fast_fifo_recv_inst[fifo].get_conf())
-            self.fast_fifo_recv_inst[fifo].thread_start()
-            logger.debug("%s %s", "nifpga_fast_fifo_recv.thread_started ", fifo)
-        logger.debug(self.fast_fifo_recv_inst)
-
-    def read_data(self, fifo="stream_out_main"):
+    def __init__(self, bitfile, channels, digital_chunk, analog_chunk, requested_depth,
+                 ni_address, stream_timeout_ms=1000):
+        require_native_stream_support()
+        self.readers = {}
+        self.closed = False
+        metadata = nifpga.Bitfile(bitfile)
         try:
-            read_data = self.fast_fifo_recv_inst[fifo].get_data_as_numpy()
-        except KeyError as e:
-            return np.array([],np.uint64)
-        # debug("read_data", fifo, read_data.shape)
-        # read_data = self.fast_fifo_recv_inst[fifo].get_data() #not compatible with nifpga-fast-fifo-recv-0.101.6
-        # debug("read_data len:", len(read_data))
-        return read_data
+            for name, channel in channels.items():
+                packet = digital_chunk if name == "stream_out_main" else analog_chunk
+                block = min(requested_depth, channel.block_words)
+                block = (block // packet) * packet
+                if block < packet:
+                    raise ValueError(f"NI FIFO {name} packet exceeds the available stream block capacity")
+                reader = nifpga_fast_fifo_recv.NifpgaFastFifoRecvStreamBox(
+                    bitfile, signature=metadata.signature, ni_address=ni_address,
+                    run=False, close_on_reset=True, fifo=metadata.fifos[name].number,
+                    dma_buffer_size=(50*requested_depth//8)*8,
+                    fifo_reading_buffer=block, min_packet=packet,
+                    delay_us=1 if name == "stream_out_main" else 20,
+                    stream=channel.stream, stream_timeout_ms=stream_timeout_ms,
+                )
+                self.readers[name] = reader
+                reader.thread_start()
+        except BaseException:
+            self.close()
+            raise
+
+    def readiness(self):
+        states = [reader.get_status() for reader in self.readers.values()]
+        for state in states:
+            if state["last_error"]:
+                raise RuntimeError(state["last_error"])
+            if state["ended"]:
+                raise RuntimeError("Native NI stream producer exited before acquisition stop")
+        return bool(states) and all(state["fifo_ready"] for state in states)
+
+    def actual_depth(self):
+        return min((reader.get_status()["actual_fifo_depth"] for reader in self.readers.values()), default=0)
 
     def close(self):
-        logger.debug("%s %s", "Trying to close", self.fast_fifo_recv_inst.keys())
-        for i in self.fast_fifo_recv_inst:
+        if self.closed:
+            return
+        errors = []
+        for reader in self.readers.values():
             try:
-                logger.debug("trying fast_fifo_recv_inst[%s].thread_stop() " % i)
-                self.fast_fifo_recv_inst[i].thread_stop()
-                logger.debug("fast_fifo_recv_inst[%s].thread_stop() done " % i)
-            except Exception as e:
-                logger.debug("fast_fifo_recv_inst[%s].thread_stop() already closed(?) %s"
-                    % (i, e))
-
-    def __del__(self):
-        for i in self.fast_fifo_recv_inst:
-            try:
-                logger.debug("trying fast_fifo_recv_inst[%s].thread_stop() " % i)
-                self.fast_fifo_recv_inst[i].thread_stop()
-                logger.debug("fast_fifo_recv_inst[%s].thread_stop() done " % i)
-            except Exception as e:
-                logger.debug("fast_fifo_recv_inst[%s].thread_stop() already closed(?) %s"
-                    % (i, e))
+                reader.thread_stop()
+            except Exception as error:
+                errors.append(error)
+        self.closed = True
+        if errors:
+            raise RuntimeError("Could not close native NI stream producers") from errors[0]

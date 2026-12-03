@@ -24,7 +24,10 @@ PRISM-Light, SPAD23R, and pSPAD are trademarks or product names of their respect
 
 - [Contributing, tests, and Qt UI generation](../CONTRIBUTING.md)
 - [Current architecture and repository map](current-architecture.md)
+- [Acquisition transport and process ownership](sharedstream-architecture.md)
 - [Refactoring boundaries and compatibility](refactoring-architecture.md)
+- [Legacy cleanup and readability plan](legacy-cleanup-plan.md)
+- [Independent scan and detector selection plan](scan-detector-selection-plan.md)
 - [Flare FPGA integration plan and checklist](flare-integration-plan.md)
 - [Flare performance investigation and SharedBox evaluation](flare-performance-plan.md)
 - [Plug-in API](../brighteyes_mcs/plugins/README.md)

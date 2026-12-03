@@ -13,7 +13,7 @@ if os.environ.get("MCS_SHARED_BOX_PATH"):
     sys.path.insert(0, os.environ["MCS_SHARED_BOX_PATH"])
 pytest.importorskip("sharedbox")
 
-from brighteyes_mcs.acquisition.flare_shared_preview import SharedDfdSnapshots
+from brighteyes_mcs.acquisition.stream_snapshots import SnapshotStream
 from brighteyes_mcs.acquisition.flare_worker import publish_latest
 
 
@@ -25,20 +25,18 @@ def publish_frames(mailbox):
                                          rgb_image=np.full((2, 3, 3), generation, dtype=np.uint64),
                                          generation=generation))
     finally:
-        mailbox.close()
+        mailbox.finish_production()
 
 
 def crash_during_write(mailbox):
-    slot = mailbox.free.get_nowait()
-    with mailbox._box(slot).writing("image") as image:
-        image.fill(99)
-        os._exit(9)
+    _sender = mailbox.stream.sender()
+    os._exit(9)  # A claimed sender dies without committing an item.
 
 
 def test_spawned_shared_preview_retains_coherent_final_frame_and_owned_arrays():
     context = mp.get_context("spawn")
-    with context.Manager() as manager, ProcessPoolExecutor(1, mp_context=context) as pool:
-        mailbox = SharedDfdSnapshots(manager, (2, 3))
+    with ProcessPoolExecutor(1, mp_context=context) as pool:
+        mailbox = SnapshotStream((2, 3), dfd=True)
         try:
             pool.submit(publish_frames, mailbox).result(timeout=30)
             snapshot = mailbox.get_nowait()
@@ -56,8 +54,8 @@ def test_spawned_shared_preview_retains_coherent_final_frame_and_owned_arrays():
 
 def test_crashed_writer_can_be_closed_and_new_acquisition_uses_fresh_segments():
     context = mp.get_context("spawn")
-    with context.Manager() as manager:
-        mailbox = SharedDfdSnapshots(manager, (2, 3))
+    if True:
+        mailbox = SnapshotStream((2, 3), dfd=True)
         worker = context.Process(target=crash_during_write, args=(mailbox,))
         worker.start()
         worker.join(10)
@@ -65,7 +63,7 @@ def test_crashed_writer_can_be_closed_and_new_acquisition_uses_fresh_segments():
         with pytest.raises(queue.Empty):
             mailbox.get_nowait()
         mailbox.close()
-        replacement = SharedDfdSnapshots(manager, (2, 3))
+        replacement = SnapshotStream((2, 3), dfd=True)
         try:
             restarted = context.Process(target=publish_frames, args=(replacement,))
             restarted.start()

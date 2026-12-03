@@ -7,17 +7,15 @@ from brighteyes_mcs.acquisition.detectors.pispad23.pipeline import PISPAD23Detec
 from brighteyes_mcs.acquisition.detectors.disabled import DisabledDetectorPipeline
 from brighteyes_mcs.acquisition.detectors.models import (
     DETECTOR_DISABLED,
+    DETECTOR_PISPAD23_TT,
+    DETECTOR_PISPAD23,
+    DETECTOR_SPAD_ARRAY,
+    DETECTOR_SPAD_TTM,
     detector_uses_nifpga_control,
     detector_uses_nifpga_fifo,
     detector_uses_pispad23_pipeline,
 )
 from brighteyes_mcs.acquisition.detectors.spad.pipeline import SpadDetectorPipeline
-from brighteyes_mcs.acquisition.detectors.backends import (
-    DETECTOR_PISPAD23_TT,
-    DETECTOR_PISPAD23,
-    DETECTOR_SPAD_ARRAY,
-    DETECTOR_SPAD_TTM,
-)
 
 
 class TestDetectorPipelines(unittest.TestCase):

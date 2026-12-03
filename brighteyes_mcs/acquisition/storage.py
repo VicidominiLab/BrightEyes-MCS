@@ -2,30 +2,29 @@
 
 from __future__ import annotations
 
-import multiprocessing as mp
+from ..storage.process_transport import StorageService
 
 from ..storage.h5 import H5ManagerProcess
 
 
 class AcquisitionStorage:
     def __init__(self):
-        self.command_queue = None
-        self.response_queue = None
+        self.service = None
         self.process = None
 
-    def start(self, pending_counter):
-        self.command_queue = mp.Queue()
-        self.response_queue = mp.Queue()
-        self.process = H5ManagerProcess(
-            self.command_queue, self.response_queue, shm_number_of_threads_h5=pending_counter
-        )
+    def start(self):
+        self.service = StorageService()
+        self.process = H5ManagerProcess(self.service)
         self.process.daemon = True
         self.process.start()
-        return self.command_queue, self.response_queue, self.process
+        return self.service, self.process
 
     def disabled(self):
-        self.command_queue = self.response_queue = self.process = None
-        return None, None, None
+        self.process = None
+        if self.service is not None:
+            self.service.close()
+            self.service = None
+        return None, None
 
     def stop(self, timeout=2):
         process = self.process
@@ -34,4 +33,7 @@ class AcquisitionStorage:
             if process.is_alive():
                 process.terminate()
                 process.join(timeout=2)
-        self.command_queue = self.response_queue = self.process = None
+        self.process = None
+        if self.service is not None:
+            self.service.close()
+            self.service = None

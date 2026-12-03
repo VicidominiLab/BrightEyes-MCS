@@ -1,7 +1,7 @@
 import unittest
 
 
-from brighteyes_mcs.acquisition.detectors.backends import (
+from brighteyes_mcs.acquisition.detectors.models import (
     DETECTOR_PISPAD23_TT,
     DETECTOR_PISPAD23,
     DETECTOR_SPAD_ARRAY,

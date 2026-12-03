@@ -273,6 +273,25 @@ def test_full_window_startup_and_plot_signals(tmp_path, log_directory_available)
                     self.ui.dockWidget_trace.raise_()
                     QApplication.processEvents()
                     assert self.ui.dockWidget_trace.width() == previous_width
+                    selector = self.ui.scan_selector
+                    self.setGUI_data({'detector_model': 'TCP/IP - FPGA Flare', 'flare_mode': 'slave'})
+                    assert selector.route.scanner == 'ni'
+                    assert selector.route.unavailable
+                    self.connectFPGA.reset_mock()
+                    self.fpgaConnectionButtonClicked(True)
+                    self.connectFPGA.assert_not_called()
+                    assert not self.mcs_manager.is_connected
+                    selector.link.setChecked(True)
+                    assert selector.route.scanner == 'flare'
+                    assert self.getGUI_data()['flare_mode'] == 'master'
+                    self.setGUI_data(dict(detector_model='Disable', scan_linked=False, scan_controller='flare'))
+                    assert selector.route.scan_only_flare
+                    assert self.flare.selected
+                    assert self.getGUI_data()['scan_controller'] == 'flare'
+                    self.setGUI_data(dict(detector_model='TCP/IP - FPGA Flare',
+                                          scan_linked=False, scan_controller='external'))
+                    assert selector.route.external_flare
+                    assert not self.mcs_manager.is_connected
                     print('STARTUP_AND_PLOT_SIGNALS_OK', file=sys.__stdout__, flush=True)
                     self.close()
                     QApplication.instance().quit()

@@ -91,10 +91,13 @@ class TestAcquisitionFormatContract(unittest.TestCase):
                 "max_circular_repetition": 3,
                 "max_circular_point": 4,
             },
-            shared_dict={
-                "stream_out_main_bytes_written": 100,
-                "pispad23_raw_stream_format": "pispad23-v1",
+            startup_settings={
+                                "pispad23_raw_stream_format": "pispad23-v1",
             },
+            get_raw_error=lambda: "",
+            raw_recording=SimpleNamespace(
+                progress=SimpleNamespace(snapshot=lambda: {"main_bytes_written": 100}),
+                config=SimpleNamespace(snapshot=lambda: {})),
             activated_fifos_list=["stream_out_main"],
             clk_multiplier=2,
             dfd_shift=1,

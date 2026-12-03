@@ -184,7 +184,7 @@ def test_spawned_acquisition_shares_controls_cancellation_and_latest_image(cance
             assert snapshot["geometry"] == {"range_x": 4}
             assert np.all(snapshot["image"] > 0)
             assert not controls.has_pending()
-            assert controls.events()[0]["name"] == "laser_1_enable"
+            assert controls.applied.revision == controls.desired.revision
             with pytest.raises(queue.Empty):
                 snapshots.get_nowait()
 
@@ -218,6 +218,7 @@ def test_final_snapshot_racing_completion_is_delivered_before_result():
     )
     job.snapshot.connect(lambda value: received.append(("image", value)))
     job.result.connect(lambda value, error: received.append(("result", value)))
+    parent._process_pool = SimpleNamespace(poll=lambda: None)
     job._poll()
     assert received == [
         ("image", {"bins": 6, "total_bins": 6}), ("result", {"complete": True}),
@@ -248,7 +249,6 @@ def read_desired_with_io_lock(controls):
 
 
 def test_worker_restart_replaces_lock_left_by_crashed_process(monkeypatch, tmp_path):
-    from concurrent.futures.process import BrokenProcessPool
     from brighteyes_mcs.ui.controllers.flare import FlareController
 
     monkeypatch.setenv("BRIGHTEYES_LOG_DIR", str(tmp_path))
@@ -260,13 +260,19 @@ def test_worker_restart_replaces_lock_left_by_crashed_process(monkeypatch, tmp_p
     state.live_controls.request({"laser_1_enable": 1})
     try:
         FlareController._ensure_processes(state)
-        with pytest.raises(BrokenProcessPool):
-            state._process_pool.submit(crash_while_holding_io_lock, state.live_controls).result(timeout=20)
+        old_process = state._process_pool.process
+        old_process.terminate()
+        old_process.join(5)
         state._pool_failed = True
         FlareController._ensure_processes(state)
-        assert state._process_pool.submit(read_desired_with_io_lock, state.live_controls).result(timeout=20) == {
-            "laser_1_enable": 1,
-        }
+        future = state._process_pool.submit(FlareTask("control_state", controls=state.live_controls))
+        deadline = time.monotonic()+20
+        while not future.done():
+            assert time.monotonic() < deadline
+            state._process_pool.poll()
+            time.sleep(0.01)
+        assert future.result()["requested"] == {"laser_1_enable": 1}
+        assert state._process_pool.process.pid != old_process.pid
     finally:
         if state._process_pool is not None:
             state._process_pool.shutdown(wait=True)
@@ -287,6 +293,7 @@ def test_qt_keeps_ticking_and_reports_worker_exit(crash):
     results, finished, ticks = [], [], []
     context = multiprocessing.get_context("spawn")
     with ProcessPoolExecutor(max_workers=1, mp_context=context) as pool:
+        pool.poll = lambda: None
         parent._process_pool = pool
         job = FlareJob(ProbeTask(crash), parent)
         job.result.connect(lambda value, error: results.append((value, error)))

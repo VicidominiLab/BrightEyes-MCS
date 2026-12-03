@@ -127,7 +127,7 @@ def test_trigger_widgets_and_early_stop_metadata(tmp_path, preview):
         window.setRegistersDict({"axis_start_offset_volts": [99, 99, 99]})
         assert window.mcs_manager.registers_configuration["axis_start_offset_volts"] == offsets
         for fifo in window.mcs_manager.activated_fifos_list:
-            window.mcs_manager.shared_dict[f"software_trigger_frames_{fifo}"] = 1
+            window.mcs_manager.scientific_state.progress.publish(**{f"software_trigger_frames_{fifo}": 1})
         controller.poll()
         assert ("Frames completed: 1" if preview else "1/6") in controller.label.text()
         assert ui.pushButton_sw_trigger_cmd.isEnabled()

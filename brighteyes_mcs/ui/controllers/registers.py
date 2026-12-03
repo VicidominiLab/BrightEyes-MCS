@@ -4,7 +4,6 @@ from copy import deepcopy
 from contextlib import contextmanager
 import re
 
-import nifpga
 import numpy as np
 from PySide6.QtWidgets import (
     QAbstractButton, QComboBox, QDoubleSpinBox, QLineEdit, QPlainTextEdit,
@@ -45,6 +44,7 @@ class RegisterEditor:
             self._registers = {}
             if key is not None:
                 try:
+                    import nifpga
                     self._registers = dict(nifpga.Bitfile(str(path)).registers)
                 except Exception:
                     # An unavailable bitfile leaves values inspectable, read-only.

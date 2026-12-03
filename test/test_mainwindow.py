@@ -72,7 +72,7 @@ class TestMyClass(unittest.TestCase):
         ui.lineEdit_uttm_addr.text.return_value = "localhost:8000"
         instance = SimpleNamespace(ui=ui)
         with patch("brighteyes_mcs.ui.qt.main_window.pg.PlotWidget"), patch(
-            "brighteyes_mcs.ui.qt.main_window.requests.get",
+            "brighteyes_mcs.ui.qt.remote_controls.requests.get",
             side_effect=requests.ConnectionError("offline"),
         ):
             MainWindow.pushButton_uttm_check_laser_clicked(instance)
@@ -674,11 +674,11 @@ class TestMyClass(unittest.TestCase):
         instance.ui.comboBox_view_projection.currentText = MagicMock(return_value="xy")
         instance.ui.checkBox_fcs_preview.isChecked = MagicMock(return_value=True)
         instance.ui.checkBox_trace_on.isChecked = MagicMock(return_value=False)
-        instance.mcs_manager.update_shared_dict = MagicMock()
+        instance.mcs_manager.configure_processing = MagicMock()
 
         instance.updatePreviewConfiguration()
 
-        instance.mcs_manager.update_shared_dict.assert_called_with({
+        instance.mcs_manager.configure_processing.assert_called_with({
             "proj": "xy",
             "channel": 1,
             "activate_autocorrelation": True,
@@ -773,16 +773,16 @@ class TestMyClass(unittest.TestCase):
         instance.ui.checkBox_fifo_analog.setStyleSheet = MagicMock()
         instance.ui.checkBox_fifo_digital.setStyleSheet = MagicMock()
         instance.ui.label_plot_channel.setText = MagicMock()
-        instance.mcs_manager.read_shared_dict = MagicMock()
+        instance.mcs_manager.processing_state.requested.snapshot = MagicMock()
 
         instance.projChanged()
 
         instance.ui.label_plot_channel.setText.assert_called_with("Ch. selected: XY")
-        instance.mcs_manager.read_shared_dict.assert_called()
+        instance.mcs_manager.processing_state.requested.snapshot.assert_called()
 
     def finalizeAcquisition_saves_metadata(self):
         instance = MyClass()
-        instance.mcs_manager.shared_dict = {"filenameh5": "file.h5"}
+        instance.mcs_manager.filenameh5 = "file.h5"
         instance.ui.lineEdit_comment.toPlainText = MagicMock(return_value="comment")
         instance.ui.listWidget.addItem = MagicMock()
         instance.getGUI_data = MagicMock(return_value={})

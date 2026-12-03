@@ -11,6 +11,8 @@ from brighteyes_mcs.ui.qt.pispad23_timetagging import PISPAD23Timetagging
 from brighteyes_mcs.ui.qt.main_window import MainWindow
 from brighteyes_mcs.acquisition.detectors.models import DETECTOR_PISPAD23_TS_UIMG
 from brighteyes_mcs.acquisition.detectors.pispad23.library_worker import LibraryMicroimageWorker
+from brighteyes_mcs.acquisition.manager import McsManager
+from brighteyes_mcs.acquisition.detectors.models import DETECTOR_PISPAD23
 
 pispad = pytest.importorskip("brighteyes_pispad")
 simulator = pytest.importorskip("brighteyes_pispad.simulator")
@@ -34,6 +36,40 @@ def configure(ui, addr, format="HDF5"):
     ui.doubleSpinBox_pispad23ttm_timeout.setValue(10)
 
 
+@pytest.mark.parametrize("mode,model", [
+    ("intensity", DETECTOR_PISPAD23), ("timestamp", DETECTOR_PISPAD23_TS_UIMG),
+])
+def test_external_pi_receiver_runs_without_an_ni_session(app, ui, tmp_path, mode, model):
+    gate = threading.Event()
+    simulation = simulator.SimulationConfig(width=3, height=2, frames=2, fragment_bytes=7)
+    with simulator.SimulatedDevice(simulation, acquisition_gate=gate) as device:
+        configure(ui, device.addr)
+        manager = McsManager()
+        manager.set_detector_model(model)
+        manager.setRegistersDict(dict(manager.default_configuration, max_pixel=3, max_line=2,
+                                      max_frame=2, max_repetition=2))
+        manager.set_do_not_save(True)
+        recorder = PISPAD23Timetagging(ui)
+        failures = []
+        recorder.failed.connect(failures.append)
+        recorder.ready.connect(gate.set)
+        try:
+            manager.run()
+            worker = manager.previewProcess
+            recorder.start(str(tmp_path / "external.h5"), stream_microimage=True,
+                           microimage_worker=worker, mode=mode, record=False,
+                           preview=True, continuous_preview=False, external_scan=True)
+            wait_for(app, lambda: not recorder.active, timeout=20)
+            assert gate.is_set()
+            assert not failures
+            assert worker.statistics()["total_dwells"] == 12
+            assert manager.fpga_handle is None
+            assert "Recorder ready for externally supplied scan timing" in ui.plainTextEdit_pispad23ttm_log.toPlainText()
+        finally:
+            recorder.close()
+            manager.stopPreview()
+
+
 @pytest.mark.parametrize("mode", ["timestamp", "intensity"])
 @pytest.mark.parametrize("format,record", [("RAW", True), ("HDF5", True), ("HDF5", False)])
 def test_library_gui_waits_for_armed_then_records_and_finishes(app, ui, tmp_path, format, record, mode, h5_writer):
@@ -52,7 +88,7 @@ def test_library_gui_waits_for_armed_then_records_and_finishes(app, ui, tmp_path
         starts, failures = [], []
 
         def trigger():
-            starts.append((worker.connected.is_set(), worker.statistics()["armed"]))
+            starts.append((worker.is_connected, worker.statistics()["armed"]))
             gate.set()
 
         recorder.ready.connect(trigger)
@@ -62,7 +98,7 @@ def test_library_gui_waits_for_armed_then_records_and_finishes(app, ui, tmp_path
             wait_for(app, lambda: not recorder.active, timeout=20)
             assert starts == [(True, True)]
             assert not failures
-            assert shared["pispad23_uimg_status"]["total_dwells"] == 12
+            assert worker.statistics()["total_dwells"] == 12
             if record and mode == "timestamp":
                 assert recorder.path.is_file()
                 if format == "RAW":
@@ -210,7 +246,7 @@ def test_intensity_standard_h5_is_finalized_with_normal_mcs_metadata(app, ui, tm
     window = SimpleNamespace(
         started_normal=True, _mcs_saving_suppressed=False, ui=ui,
         completed_acquisition_count=0, raw_stream_mode=False,
-        mcs_manager=SimpleNamespace(shared_dict=dict(filenameh5=str(path)),
+        mcs_manager=SimpleNamespace(filenameh5=str(path), startup_settings={},
                                     registers_configuration=dict(time_resolution=1000)),
         configurationFPGA_dict=dict(max_pixel=3),
         configurationGUI_dict_beforeStart=configuration,
@@ -372,7 +408,7 @@ def test_nonzero_worker_exit_is_reported_even_after_done(app, ui, tmp_path):
             recorder.start(str(tmp_path / "failed.h5"), stream_microimage=True,
                            microimage_worker=worker, record=False)
             wait_for(app, lambda: not recorder.active, timeout=20)
-            assert worker.done.is_set() and worker.exitcode != 0
+            assert worker.has_finished and worker.exitcode != 0
             assert any("exited unexpectedly" in message for message in failures)
         finally:
             recorder.close()
@@ -403,7 +439,7 @@ def test_library_preview_repeats_without_recording_or_retriggering(app, ui, tmp_
         try:
             recorder.start(str(tmp_path / "preview.h5"), stream_microimage=True,
                            microimage_worker=worker, record=False, preview=True)
-            wait_for(app, lambda: shared.get("pispad23_uimg_status", {}).get("total_dwells", 0) >= 12)
+            wait_for(app, lambda: worker.statistics().get("total_dwells", 0) >= 12)
             assert len([c for c in device.commands if c.startswith("SB,")]) >= 2
             assert starts == [True]
             recorder.stop()

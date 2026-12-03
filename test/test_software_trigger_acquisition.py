@@ -1,6 +1,6 @@
 """Exercise real acquisition workers and storage across separately triggered frames."""
 
-import multiprocessing as mp
+from brighteyes_mcs.acquisition.fifo_session import FifoSession
 import time
 from unittest.mock import MagicMock, patch
 
@@ -22,16 +22,16 @@ def wait_until(predicate, manager, timeout=15):
             worker = manager.process_supervisor.get(name)
             assert worker is None or worker.exitcode in (None, 0), (name, worker.exitcode)
         time.sleep(0.02)
-    pytest.fail(f"Timed out waiting for frame; shared state: {dict(manager.shared_dict)}")
+    pytest.fail(f"Timed out waiting for frame; shared state: {dict(manager.startup_settings)}")
 
 
 @pytest.mark.parametrize("preview,raw,channels", [(False, False, 25), (False, False, 49),
                                                 (True, False, 25), (False, True, 25)])
 def test_separate_triggers_share_workers_and_one_output(tmp_path, preview, raw, channels):
     manager = McsManager()
-    incoming = mp.Queue()
+    incoming = FifoSession()
     manager.fpga_handle = MagicMock()
-    manager.fpga_handle.configuration = {"queueFifoRead": incoming}
+    manager.fpga_handle.configuration = {"fifo_session": incoming}
     manager.fpga_handle.register_read_all.return_value = {}
     manager.is_connected = True
     manager.registers_configuration = registers()
@@ -43,7 +43,7 @@ def test_separate_triggers_share_workers_and_one_output(tmp_path, preview, raw, 
     manager.set_preview_buffer_capacity_samples(64)
     manager.setActivatedFifo(["stream_out_main", "stream_out_aux"])
     manager.activateShowPreview(True)
-    manager.shared_dict.update(channel="Sum", activate_autocorrelation=False, activate_trace=False)
+    manager.configure_processing(channel="Sum", autocorrelation=False, trace=False)
     manager.set_filename_h5(str(tmp_path / "triggered.h5"))
     manager.set_do_not_save(preview)
     manager.raw_stream_mode = raw
@@ -59,7 +59,7 @@ def test_separate_triggers_share_workers_and_one_output(tmp_path, preview, raw, 
         with patch("brighteyes_mcs.acquisition.detectors.spad.pipeline.SpadDetectorPipeline.make_data_preprocess",
                    return_value=None):
             manager.run()
-        wait_until(lambda: manager.shared_dict.get("software_trigger_worker_ready"), manager)
+        wait_until(manager.worker_ready, manager)
         session.arm()
         worker = manager.raw_writer_process if raw else manager.previewProcess
         pid = worker.pid
@@ -72,13 +72,13 @@ def test_separate_triggers_share_workers_and_one_output(tmp_path, preview, raw, 
                 packet = np.full(size, frame + 1 if raw else 0, dtype=np.uint64)
                 packets[fifo].append(packet)
                 if raw:
-                    incoming.put({fifo: [packet, size]})
+                    incoming.publish_packet(fifo, packet)
                 else:
                     # FIFO chunks contain whole samples; split the last sample
                     # into a separate packet so completion cannot assume one chunk.
                     sample_words = (2 if channels == 25 else 8) if fifo == "stream_out_main" else 1
-                    manager.data_queue[fifo].put(packet[:-sample_words])
-                    manager.data_queue[fifo].put(packet[-sample_words:])
+                    manager.data_streams[fifo].send_block(packet[:-sample_words])
+                    manager.data_streams[fifo].send_block(packet[-sample_words:])
             wait_until(lambda frame=frame: session.received_frames() == frame + 1, manager)
             session.poll()
             assert session.completed == frame + 1
@@ -106,14 +106,14 @@ def test_separate_triggers_share_workers_and_one_output(tmp_path, preview, raw, 
         manager.stopPreview()
         manager.stopAcquisition()
         incoming.close()
-        manager.mp_manager.shutdown()
+        manager.scientific_state.close()
 
 
 def test_dfd_lifetime_source_switch_reaches_real_fpga_worker_and_resets_histogram(tmp_path):
     manager = McsManager()
-    incoming = mp.Queue()
+    incoming = FifoSession()
     manager.fpga_handle = MagicMock()
-    manager.fpga_handle.configuration = {"queueFifoRead": incoming}
+    manager.fpga_handle.configuration = {"fifo_session": incoming}
     manager.fpga_handle.register_read_all.return_value = {}
     manager.is_connected = True
     manager.registers_configuration = dict(registers(), max_pixel=1, max_line=1,
@@ -126,8 +126,8 @@ def test_dfd_lifetime_source_switch_reaches_real_fpga_worker_and_resets_histogra
     manager.set_preview_buffer_capacity_samples(64)
     manager.setActivatedFifo(["stream_out_main"])
     manager.activateShowPreview(True)
-    manager.shared_dict.update(channel="LIFETIME_HSV", lifetime_channel=None,
-                               activate_autocorrelation=False, activate_trace=True)
+    manager.configure_processing(channel="LIFETIME_HSV", lifetime_channel=None,
+                                 autocorrelation=False, trace=True)
     manager.set_filename_h5(str(tmp_path / "preview.h5"))
     manager.set_do_not_save(True)
     session = SoftwareTriggerSession(manager, preview=True)
@@ -143,23 +143,23 @@ def test_dfd_lifetime_source_switch_reaches_real_fpga_worker_and_resets_histogra
         with patch("brighteyes_mcs.acquisition.detectors.spad.pipeline.SpadDetectorPipeline.make_data_preprocess",
                    return_value=None):
             manager.run()
-        wait_until(lambda: manager.shared_dict.get("software_trigger_worker_ready"), manager)
+        wait_until(manager.worker_ready, manager)
         session.arm()
         pid = manager.previewProcess.pid
         for frame, (channel, expected) in enumerate(((None, first + second), (0, first),
                                                     (1, second), (None, first + second))):
-            manager.shared_dict["lifetime_channel"] = channel
-            wait_until(lambda: not manager.shared_trace_dfd.get_numpy_handle()[1:].any(), manager)
-            np.testing.assert_array_equal(manager.shared_trace_dfd.get_numpy_handle()[1:], 0)
+            manager.configure_processing(lifetime_channel=channel)
+            wait_until(lambda: not manager.preview_repository._copy("shared_trace_dfd")[1:].any(), manager)
+            np.testing.assert_array_equal(manager.preview_repository._copy("shared_trace_dfd")[1:], 0)
             assert session.trigger()
-            manager.data_queue["stream_out_main"].put(packet)
+            manager.data_streams["stream_out_main"].send_block(packet)
             wait_until(lambda frame=frame: session.received_frames() == frame + 1, manager)
             session.poll()
             assert manager.previewProcess.pid == pid
             np.testing.assert_allclose(manager.getPreviewHclImage()[0, 0, 2], expected.sum())
-            np.testing.assert_array_equal(manager.shared_trace_dfd.get_numpy_handle()[1], expected)
+            np.testing.assert_array_equal(manager.preview_repository._copy("shared_trace_dfd")[1], expected)
     finally:
         manager.stopPreview()
         manager.stopAcquisition()
         incoming.close()
-        manager.mp_manager.shutdown()
+        manager.scientific_state.close()

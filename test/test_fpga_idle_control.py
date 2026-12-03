@@ -6,12 +6,67 @@ import pytest
 
 from brighteyes_mcs.acquisition.manager import McsManager
 from brighteyes_mcs.hardware.fpga import FpgaHandle
+from brighteyes_mcs.acquisition.ni_registers import execute_register_request
 from brighteyes_mcs.hardware.tag_clock import (
     MCSV2_1_TAG_DEFAULTS, TAG_REGISTER_ALIASES, compatible_tag_registers, normalize_tag_registers,
 )
 from brighteyes_mcs.acquisition.workers.fpga import validate_fpga_interface
 from brighteyes_mcs.ui.qt.main_window import MainWindow
 from brighteyes_mcs.application.plugin_service import PluginManager
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_ni_start_waits_for_stream_readers_without_blocking_qt(monkeypatch, cancelled):
+    from brighteyes_mcs.acquisition.fifo_session import FifoSession
+    from brighteyes_mcs.ui.qt import main_window
+    source = FifoSession()
+    source.begin_epoch(["stream_out_main"])
+    pending = []
+    monkeypatch.setattr(main_window.QTimer, "singleShot", lambda delay, callback: pending.append(callback))
+    window = SimpleNamespace(flare=None, started_normal=True, started_preview=False,
+        mcs_manager=SimpleNamespace(fpga_handle=SimpleNamespace(configuration={"fifo_session": source})),
+        setRegistersDict=MagicMock())
+    window.sendCmdRun = lambda: MainWindow.sendCmdRun(window)
+    try:
+        window.sendCmdRun()
+        assert len(pending) == 1
+        window.setRegistersDict.assert_not_called()
+        if cancelled:
+            source.pause()
+        else:
+            source.open_readers()
+        pending.pop(0)()
+        if cancelled:
+            window.setRegistersDict.assert_not_called()
+        else:
+            window.setRegistersDict.assert_any_call({"start_command": True})
+    finally:
+        source.close()
+
+
+def test_ni_capture_also_waits_for_native_producer_epoch(monkeypatch):
+    from brighteyes_mcs.acquisition.fifo_session import FifoSession
+    from brighteyes_mcs.ui.qt import main_window
+    source = FifoSession()
+    source.begin_epoch(["stream_out_main"])
+    source.open_readers()
+    pending = []
+    monkeypatch.setattr(main_window.QTimer, "singleShot", lambda delay, callback: pending.append(callback))
+    native_status = SimpleNamespace(fifo_epoch=-1)
+    window = SimpleNamespace(flare=None, started_normal=True, started_preview=False,
+        mcs_manager=SimpleNamespace(fpga_handle=SimpleNamespace(configuration={
+            "fifo_session": source, "native_streams": True, "ni_state": SimpleNamespace(status=native_status)})),
+        setRegistersDict=MagicMock())
+    window.sendCmdRun = lambda: MainWindow.sendCmdRun(window)
+    try:
+        window.sendCmdRun()
+        pending.pop(0)()
+        window.setRegistersDict.assert_not_called()
+        native_status.fifo_epoch = source.manifest.epoch
+        pending.pop(0)()
+        window.setRegistersDict.assert_any_call({"start_command": True})
+    finally:
+        source.close()
 
 
 def test_old_bitfile_omits_only_new_tag_defaults():
@@ -31,6 +86,7 @@ def test_removed_xor_registers_are_discarded_even_when_enabled(name):
     handle.configuration = {"detector_model": "SPAD Array"}
     register = MagicMock()
     handle.nifpga_obj = SimpleNamespace(registers={name: register})
+    handle.configuration["register_service"] = SimpleNamespace(request=lambda operation, payload=None, **kw: execute_register_request(handle.nifpga_obj, operation, payload))
     handle.register_write_checked(name, True)
     register.write.assert_not_called()
 
@@ -40,6 +96,8 @@ def test_checked_tag_writes_support_old_defaults_and_new_firmware(name, default)
     handle = FpgaHandle.__new__(FpgaHandle)
     handle.configuration = {"detector_model": "SPAD Array"}
     handle.nifpga_obj = SimpleNamespace(registers={})
+    handle.configuration["register_service"] = SimpleNamespace(request=lambda operation, payload=None, **kw: execute_register_request(handle.nifpga_obj, operation, payload))
+    handle.configuration["register_service"] = SimpleNamespace(request=lambda operation, payload=None, **kw: execute_register_request(handle.nifpga_obj, operation, payload))
     handle.register_write_checked(name, default)
     custom = 17 if name.endswith("duration_cycles") else True
     with pytest.raises(ValueError, match="requires MCSV2_1"):
@@ -61,6 +119,8 @@ def test_missing_ordinary_register_still_raises():
     handle = FpgaHandle.__new__(FpgaHandle)
     handle.configuration = {"detector_model": "SPAD Array"}
     handle.nifpga_obj = SimpleNamespace(registers={})
+    handle.configuration["register_service"] = SimpleNamespace(request=lambda operation, payload=None, **kw: execute_register_request(handle.nifpga_obj, operation, payload))
+    handle.configuration["register_service"] = SimpleNamespace(request=lambda operation, payload=None, **kw: execute_register_request(handle.nifpga_obj, operation, payload))
     with pytest.raises(KeyError):
         handle.register_write_checked("start_command", False)
 
@@ -75,6 +135,7 @@ def test_register_aliases_are_normalized_and_resolve_the_actual_bitfile_name(old
     handle.configuration = {"detector_model": "SPAD Array"}
     register = MagicMock()
     handle.nifpga_obj = SimpleNamespace(registers={new: register})
+    handle.configuration["register_service"] = SimpleNamespace(request=lambda operation, payload=None, **kw: execute_register_request(handle.nifpga_obj, operation, payload))
     handle.register_write_checked(old, True)
     register.write.assert_called_once_with(True)
     register.reset_mock()
@@ -266,20 +327,16 @@ def test_fpga_watchdog_reads_status_register():
 
 def test_runfpga_waits_until_fpga_vi_is_running():
     handle = FpgaHandle.__new__(FpgaHandle)
-    started_event = MagicMock()
-    started_event.is_set.return_value = False
-    started_event.wait.return_value = True
-    run_request = MagicMock()
-    handle.configuration = {
-        "detector_model": "SPAD Array",
-        "fpgarunning": run_request,
-        "fpga_started": started_event,
-    }
+    state = MagicMock()
+    state.status.started = False
+    state.wait_status.return_value = True
+    handle.fpga_handle_process = MagicMock()
+    handle.configuration = {"detector_model": "SPAD Array", "ni_state": state}
 
     handle.runfpga(timeout=2.5)
 
-    run_request.set.assert_called_once_with()
-    started_event.wait.assert_called_once_with(timeout=2.5)
+    state.request.configure.assert_called_once_with(run=True)
+    state.wait_status.assert_called_once_with("started", timeout=2.5, process=handle.fpga_handle_process)
 
 
 def test_firmware_validation_reports_missing_control_registers():
@@ -309,21 +366,13 @@ def test_firmware_validation_reports_missing_requested_fifo():
 
 def test_fpga_handle_propagates_worker_initialization_error():
     handle = FpgaHandle.__new__(FpgaHandle)
-    ready_event = MagicMock()
-    initialization_error = {}
-
-    def finish_initialization(timeout):
-        initialization_error["message"] = "firmware is incompatible"
-        return True
-
-    ready_event.wait.side_effect = finish_initialization
-    handle.configuration = {
-        "initial_registers": {},
-        "initialization_error": initialization_error,
-        "is_readytorun": ready_event,
-        "is_connected": MagicMock(),
-        "detector_model": "SPAD Array",
-    }
+    state = MagicMock()
+    state.status.writer_pid = 0
+    state.request.stop_requested = False
+    state.wait_status.side_effect = RuntimeError("firmware is incompatible")
+    handle.configuration = {"initial_registers": {}, "ni_state": state,
+                            "detector_model": "SPAD Array"}
+    handle.fpga_handle_process = None
     handle.use_rust_fifo = False
 
     with patch(
@@ -695,27 +744,20 @@ def test_window_shutdown_is_idempotent():
     window.mcs_manager.stopFPGA.assert_called_once_with()
 
 
-def test_fpga_handle_stop_closes_all_sessions_after_an_error():
+def test_fpga_handle_stop_joins_owner_and_releases_transports_after_an_error():
     handle = FpgaHandle.__new__(FpgaHandle)
-    handle.configuration = {"stop_event": MagicMock()}
-    handle.fpga_handle_process = None
-    handle.nifpga_obj = MagicMock()
-    handle.nifpga_obj.abort.side_effect = RuntimeError("abort failed")
-    handle.nifpga_obj2 = MagicMock()
-    primary = handle.nifpga_obj
-    secondary = handle.nifpga_obj2
-
+    state = MagicMock()
+    state.status.error = "abort failed"
+    transport = MagicMock()
+    handle.configuration = {"ni_state": state, "register_service": transport}
+    process = handle.fpga_handle_process = MagicMock()
+    process.is_alive.return_value = False
     with pytest.raises(RuntimeError, match="shutdown completed with 1 error"):
         handle.stop()
-
-    primary.abort.assert_called_once_with()
-    primary.reset.assert_called_once_with()
-    primary.close.assert_called_once_with()
-    secondary.abort.assert_called_once_with()
-    secondary.reset.assert_called_once_with()
-    secondary.close.assert_called_once_with()
-    assert handle.nifpga_obj is None
-    assert handle.nifpga_obj2 is None
+    state.request.configure.assert_called_once_with(stop=True)
+    process.join.assert_called_once_with(timeout=5.0)
+    transport.close.assert_called_once_with()
+    assert handle.fpga_handle_process is None
 
 
 def test_circular_voltage_points_are_calibrated_offset_and_projected():

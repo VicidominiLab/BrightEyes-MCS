@@ -49,10 +49,11 @@ def main():
         for mode in modes:
             mailbox = manager.Queue(1)
             if mode == "sharedbox_background":
-                from brighteyes_mcs.acquisition.flare_shared_preview import SharedDfdSnapshots
-                mailbox = SharedDfdSnapshots(manager, (1000, 1000))
+                from brighteyes_mcs.acquisition.stream_snapshots import SnapshotStream
+                mailbox = SnapshotStream((1000, 1000), dfd=True)
             task = Frames(dict(snapshots=mailbox))
             parent = QObject()
+            pool.poll = lambda: None
             parent._process_pool = pool
             job = FlareJob(task, parent)
             last = time.monotonic()

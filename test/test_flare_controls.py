@@ -102,3 +102,20 @@ def test_requested_laser_states_are_reapplied_after_each_configuration_reset():
     assert len(controls.events()) == 4
     controls.begin_run()
     assert controls.events() == []
+def test_live_laser_change_does_not_reapply_previous_geometry():
+    from unittest.mock import Mock, call
+    from brighteyes_mcs.acquisition.detectors.flare.controls import FlareLiveControls
+
+    controls = FlareLiveControls()
+    client = Mock()
+    client.write_register.side_effect = lambda name, value: {"name": name, "value": value}
+    try:
+        controls.request({"axis_start_offset_volts": [0, 0, 0]}, geometry={"range_x": 0})
+        controls.apply(client)
+        client.reset_mock()
+        controls.request({"laser_1_enable": 1})
+        controls.apply(client)
+        assert client.write_register.call_args_list == [call("laser_1_enable", 1)]
+        assert controls.requested()["axis_start_offset_volts"] == [0, 0, 0]
+    finally:
+        controls.close()

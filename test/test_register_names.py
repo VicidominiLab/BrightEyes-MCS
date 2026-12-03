@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from brighteyes_mcs.hardware.fpga import FpgaHandle
+from brighteyes_mcs.acquisition.ni_registers import execute_register_request
 from brighteyes_mcs.hardware.register_names import ANALOG_REGISTER_ALIASES, REGISTER_ALIASES
 from brighteyes_mcs.hardware.tag_clock import compatible_tag_registers, normalize_tag_registers
 from brighteyes_mcs.storage.h5 import H5Manager
@@ -31,6 +32,7 @@ def test_initial_and_live_register_access_uses_the_exposed_name(old, new, old_fi
     handle = FpgaHandle.__new__(FpgaHandle)
     handle.configuration = {"detector_model": "SPAD Array"}
     handle.nifpga_obj = SimpleNamespace(registers=available)
+    handle.configuration["register_service"] = SimpleNamespace(request=lambda operation, payload=None, **kw: execute_register_request(handle.nifpga_obj, operation, payload))
     for requested in (old, new):
         handle.register_write_checked(requested, False)
         register.write.assert_called_with(False)
@@ -54,6 +56,7 @@ def test_read_all_preserves_actual_names_and_values_and_exact_access(old, new, n
     handle = FpgaHandle.__new__(FpgaHandle)
     handle.configuration = {"detector_model": "SPAD Array"}
     handle.nifpga_obj = SimpleNamespace(registers=actual)
+    handle.configuration["register_service"] = SimpleNamespace(request=lambda operation, payload=None, **kw: execute_register_request(handle.nifpga_obj, operation, payload))
     assert handle.register_read_all() == expected
     for name, value in expected.items():
         assert handle.register_read([name]) == {name: value}

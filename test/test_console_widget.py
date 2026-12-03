@@ -12,10 +12,18 @@ from PySide6.QtWidgets import QApplication
 from brighteyes_mcs.ui.qt.console_widget import ConsoleWidget
 
 
-@pytest.fixture
-def console(tmp_path, monkeypatch):
-    monkeypatch.setenv("IPYTHONDIR", str(tmp_path / "ipython"))
+@pytest.fixture(scope="module")
+def console_application():
+    # Match the desktop application: one QApplication outlives every kernel
+    # and queued Qt callback, including callbacks from a closed console.
     app = QApplication.instance() or QApplication([])
+    yield app
+
+
+@pytest.fixture
+def console(tmp_path, monkeypatch, console_application):
+    monkeypatch.setenv("IPYTHONDIR", str(tmp_path / "ipython"))
+    app = console_application
     shared = []
     widget = ConsoleWidget(namespace={"shared": shared}, customBanner="MCS test console")
     for _ in range(10):

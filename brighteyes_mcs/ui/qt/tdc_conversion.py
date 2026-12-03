@@ -36,7 +36,7 @@ class ConversionWorker(QThread):
                     tdc_output=paths["tdc"] if "tdc" in self.formats else None,
                     intensity_output=paths["intensity"] if "intensity" in self.formats else None,
                     metadata=metadata, geometry=self.geometry, cancel_event=self.cancel_event,
-                    progress_callback=lambda value, message: self.progress.emit(
+                    progress_callback=lambda value, message, index=index: self.progress.emit(
                         int(100 * (index + value / 100) / len(self.jobs)), message))
                 message = "Saved: " + ", ".join(str(p) for p in outputs)
                 import h5py

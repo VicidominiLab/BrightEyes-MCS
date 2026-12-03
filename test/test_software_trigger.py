@@ -33,9 +33,13 @@ def manager_stub():
     manager.spad_channels = 25
     manager.fpga_handle = MagicMock()
     manager.fpga_handle.register_read_all.return_value = {}
-    manager.shared_dict = {"software_trigger_worker_ready": True}
+    from brighteyes_mcs.acquisition.scientific_state import ScientificState
+    manager.scientific_state = ScientificState()
+    manager.scientific_state.progress.publish(software_trigger_worker_ready=True)
+    manager.startup_settings = {}
     manager.activated_fifos_list = ["stream_out_main", "stream_out_aux"]
     manager.raw_stream_mode = False
+    manager.raw_recording = None
     manager.quick_reset_fpga = MagicMock()
     manager.check_fpga_alive = MagicMock(return_value=0)
     manager.loc_acquired = {fifo: SimpleNamespace(value=0) for fifo in manager.activated_fifos_list}
@@ -54,7 +58,7 @@ def make_session(**kwargs):
 
 def complete_frame(manager, session):
     for fifo in manager.activated_fifos_list:
-        manager.shared_dict[f"software_trigger_frames_{fifo}"] = session.issued
+        manager.scientific_state.progress.publish(**{f"software_trigger_frames_{fifo}": session.issued})
     session.poll()
 
 
@@ -94,10 +98,10 @@ def test_one_trigger_waits_for_both_streams_and_fpga_idle():
     manager, session = make_session()
     assert session.trigger()
     assert not session.trigger()
-    manager.shared_dict["software_trigger_frames_stream_out_main"] = 1
+    manager.scientific_state.progress.publish(software_trigger_frames_stream_out_main=1)
     session.poll()
     assert session.state == "draining" and session.completed == 0
-    manager.shared_dict["software_trigger_frames_stream_out_aux"] = 1
+    manager.scientific_state.progress.publish(software_trigger_frames_stream_out_aux=1)
     manager.check_fpga_alive.return_value = 2
     session.poll()
     assert session.completed == 0
@@ -172,15 +176,23 @@ def test_missing_frame_times_out_only_after_trigger(monkeypatch):
 
 def test_raw_progress_requires_complete_frame_on_each_stream():
     manager, session = make_session()
+    from brighteyes_mcs.acquisition.raw_recording import RawRecording
     manager.raw_stream_mode = True
-    assert session.trigger()
-    manager.loc_acquired["stream_out_main"].value = 16
-    manager.loc_acquired["stream_out_aux"].value = 7
-    session.poll()
-    assert session.completed == 0
-    manager.loc_acquired["stream_out_aux"].value = 8
-    session.poll()
-    assert session.completed == 1
+    recording = manager.raw_recording = RawRecording(active_fifos=manager.activated_fifos_list,
+        paths={name: name+".raw" for name in manager.activated_fifos_list},
+        expected_words=dict(stream_out_main=48, stream_out_aux=24),
+        frame_words=dict(stream_out_main=16, stream_out_aux=8), z_frames=3)
+    try:
+        assert session.trigger()
+        recording.progress.record_packet("stream_out_main", 16, frame_words=16, z_frames=3)
+        recording.progress.record_packet("stream_out_aux", 7, frame_words=8, z_frames=3)
+        session.poll()
+        assert session.completed == 0
+        recording.progress.record_packet("stream_out_aux", 1, frame_words=8, z_frames=3)
+        session.poll()
+        assert session.completed == 1
+    finally:
+        recording.close()
 
 
 def test_early_stop_metadata_and_restoration_preserve_requested_settings():
@@ -206,23 +218,23 @@ def test_pispad23_waits_for_receiver_before_each_trigger():
     session = SoftwareTriggerSession(manager)
     session.arm()
     assert session.state == "preparing" and not session.trigger()
-    manager.shared_dict["software_trigger_receiver_ready"] = 1
+    manager.scientific_state.progress.publish(software_trigger_receiver_ready=1)
     session.poll()
     assert session.trigger()
     complete_frame(manager, session)
     assert session.state == "preparing" and not session.trigger()
-    manager.shared_dict["software_trigger_receiver_ready"] = 2
+    manager.scientific_state.progress.publish(software_trigger_receiver_ready=2)
     session.poll()
     assert session.state == "armed"
 
 
 def test_arm_waits_until_writer_is_ready():
     manager = manager_stub()
-    manager.shared_dict["software_trigger_worker_ready"] = False
+    manager.scientific_state.progress.publish(software_trigger_worker_ready=False)
     session = SoftwareTriggerSession(manager)
     session.arm()
     assert session.state == "preparing" and not session.trigger()
-    manager.shared_dict["software_trigger_worker_ready"] = True
+    manager.scientific_state.progress.publish(software_trigger_worker_ready=True)
     session.poll()
     assert session.state == "armed"
 

@@ -18,9 +18,9 @@ def h5_writer():
     from brighteyes_mcs.acquisition.storage import AcquisitionStorage
 
     storage = AcquisitionStorage()
-    commands, responses, process = storage.start(None)
+    service, process = storage.start()
     yield SimpleNamespace(process=process, shared_objects={
-        "h5_command_queue": commands, "h5_response_queue": responses})
+        "storage_service": service})
     storage.stop()
 
 

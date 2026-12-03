@@ -7,11 +7,16 @@ import pytest
 
 from brighteyes_mcs.storage.converters.pispad23 import (ConversionCancelled, convert_tdc_raw,
                                                        tdc_output_paths)
-from brighteyes_mcs.storage.tdc_metadata import (ScanGeometry, copy_metadata, create_metadata,
-    find_metadata, read_geometry, sidecar_path, update_status)
+from brighteyes_mcs.storage.tdc_metadata import (ScanGeometry,
+    create_metadata, find_metadata, read_geometry, sidecar_path, update_status)
 
 pispad = pytest.importorskip("brighteyes_pispad")
-from brighteyes_pispad.simulator import SimulationConfig, simulated_raw
+try:
+    from brighteyes_pispad.simulator import SimulationConfig, simulated_raw
+except ModuleNotFoundError as error:
+    if error.name != "brighteyes_pispad.simulator":
+        raise
+    pytest.skip("brighteyes_pispad.simulator not available", allow_module_level=True)
 
 
 def recording(folder, name="scan-ts.raw", *, geometry=None, partial=False):

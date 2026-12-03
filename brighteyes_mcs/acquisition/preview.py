@@ -1,4 +1,4 @@
-"""Read-only access to preview arrays with correct locking and copy semantics."""
+"""GUI-local cache of owned coherent scientific preview snapshots."""
 
 from __future__ import annotations
 
@@ -8,19 +8,27 @@ import numpy as np
 class PreviewRepository:
     def __init__(self):
         self.arrays = {}
+        self.channel = None
+        self.trace_position = 0
 
     def bind(self, arrays) -> None:
-        self.arrays = dict(arrays)
+        self.arrays.update(arrays)
+        self.trace_position = 0
+
+    def refresh(self):
+        if self.channel is not None:
+            values = self.channel.receive()
+            if values is not None:
+                for key, value in values.items():
+                    self.arrays[key][:] = value
+                self.trace_position = self.channel.trace_position
 
     def _copy(self, name):
+        self.refresh()
         shared = self.arrays.get(name)
         if shared is None:
             raise RuntimeError("Preview data is unavailable in RAW stream mode")
-        lock = shared.get_lock()
-        if lock is None:
-            return np.copy(shared.get_numpy_handle())
-        with lock:
-            return np.copy(shared.get_numpy_handle())
+        return np.copy(shared)
 
     def get_preview_image(self, projection="xy", rgb=False):
         name = {

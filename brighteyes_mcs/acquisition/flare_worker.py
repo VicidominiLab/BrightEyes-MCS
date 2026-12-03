@@ -8,24 +8,9 @@ import threading
 from .detectors.flare.config import configuration_from_gui
 
 
-class WorkerLogHandler(logging.Handler):
-    def __init__(self, mailbox):
-        super().__init__(logging.INFO)
-        self.mailbox = mailbox
-
-    def emit(self, record):
-        try:
-            self.mailbox.put_nowait(record.getMessage())
-        except (queue.Full, EOFError, BrokenPipeError, OSError):
-            pass  # The session file retains diagnostics when the GUI falls behind.
-
-
-def initialize_worker(log_mailbox=None):
+def initialize_worker():
     from ..logging_setup import configure_logging
-
     configure_logging()
-    if log_mailbox is not None:
-        logging.getLogger("brighteyes_mcs").addHandler(WorkerLogHandler(log_mailbox))
 
 
 def publish_latest(mailbox, value):
@@ -119,6 +104,9 @@ class FlareTask:
         from ..hardware.flare import FlareClient
 
         args = self.arguments
+        if self.action == "control_state":
+            import os
+            return dict(pid=os.getpid(), requested=self.controls.requested())
         if self.action == "convert":
             from ..storage.raw import convert_raw_acquisition
 
@@ -173,11 +161,34 @@ class FlareTask:
         try:
             client.discover()
             client.check_acquisition_support(**({"dfd": True} if values["dfd_enable"] else {}))
+            # Legacy services have a fixed layout. New GUI profiles start at
+            # eight bits, but must still work before a separate Connect action.
+            from dataclasses import replace
+            settings = replace(self.settings, **{
+                name: 32 for name in ("intensity_count_bits", "dfd_count_bits")
+                if name not in client.firmware
+            })
             configuration = configuration_from_gui(
-                values, client.firmware["clock_hz"], self.settings,
+                values, client.firmware["clock_hz"], settings,
                 preview=args["preview"], dummy=args["dummy"],
                 firmware=client.firmware,
             )
+            if args.get("scan_only"):
+                import math
+                from .flare_scan import run_scan_only
+                from .detectors.flare.v19 import supported
+                if not supported(client.firmware):
+                    raise ValueError("Flare scan-only operation requires multi-DMA ABI 3")
+                pi_dwell = values.get("pi_intensity_dwell_us", 0)
+                dwell = configuration["bins_per_pixel"] * configuration["dwell"] * 1e6 / client.firmware["clock_hz"]
+                if pi_dwell and not math.isclose(pi_dwell, dwell):
+                    raise ValueError(f"PI intensity dwell {pi_dwell:g} us must match the Flare pixel dwell {dwell:g} us.")
+                sync = args.get("sync_outputs")
+                if sync is not None and sync.sync_output_enable:
+                    configuration.update(sync.configuration(client))
+                cancel = args["cancel"]
+                with self.controls.io_lock:
+                    return run_scan_only(client, configuration, lambda: cancel.cancel_requested)
         finally:
             client.close()
 
@@ -189,11 +200,16 @@ class FlareTask:
         publisher = SnapshotPublisher(snapshot)
         try:
             runner = FlareAcquisition(
-                self.settings, configuration, filename=args["filename"], raw_only=args["raw_only"],
+                settings, configuration, filename=args["filename"], raw_only=args["raw_only"],
                 on_snapshot=publisher.publish, initial_image=args["initial_image"], live_controls=self.controls,
                 initial_preview=args.get("initial_preview"),
+                **({"external_timing": True} if args.get("external_timing") else {}),
             )
-            runner.cancel = args["cancel"]
+            from .ipc_records import SessionControl
+            if isinstance(args["cancel"], SessionControl):
+                runner.session_control = args["cancel"]
+            else:
+                runner.cancel = args["cancel"]  # Local-event integration/test source.
             runner.gui_metadata = values
             runner.display_state = args["display"]
             return runner.run()
@@ -201,5 +217,7 @@ class FlareTask:
             # Flush the final preview before reporting task completion. A GUI
             # failure cannot hold up DMA reception or invalidate captured data.
             publisher.close(timeout=self.settings.http_timeout_seconds)
-            if hasattr(args["snapshots"], "close"):
+            if hasattr(args["snapshots"], "finish_production"):
+                args["snapshots"].finish_production()
+            elif hasattr(args["snapshots"], "close"):
                 args["snapshots"].close()

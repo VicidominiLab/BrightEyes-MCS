@@ -1333,7 +1333,7 @@ Ctrl+Drag/Wheel/Double-Click: microscope</string>
                       <item row="12" column="1">
                        <widget class="QComboBox" name="comboBox_flare_intensity_count_bits">
                         <property name="toolTip"><string>Counts per detector per time bin. Requires advertised firmware support. Overflow stops the acquisition; reset and reconfigure to recover.</string></property>
-                        <property name="currentIndex"><number>2</number></property>
+                        <property name="currentIndex"><number>0</number></property>
                         <item><property name="text"><string>8</string></property></item>
                         <item><property name="text"><string>16</string></property></item>
                         <item><property name="text"><string>32</string></property></item>
@@ -1347,7 +1347,7 @@ Ctrl+Drag/Wheel/Double-Click: microscope</string>
                       <item row="13" column="1">
                        <widget class="QComboBox" name="comboBox_flare_dfd_count_bits">
                         <property name="toolTip"><string>Counts per detector per phase bin, including extra and reference channels. Requires advertised firmware support. Overflow stops the acquisition.</string></property>
-                        <property name="currentIndex"><number>2</number></property>
+                        <property name="currentIndex"><number>0</number></property>
                         <item><property name="text"><string>8</string></property></item>
                         <item><property name="text"><string>16</string></property></item>
                         <item><property name="text"><string>32</string></property></item>
@@ -1355,7 +1355,7 @@ Ctrl+Drag/Wheel/Double-Click: microscope</string>
                       </item>
                       <item row="14" column="0" colspan="2">
                        <widget class="QLabel" name="label_flare_count_width_status">
-                        <property name="text"><string>32-bit counters (default)</string></property>
+                        <property name="text"><string>8-bit counters (default)</string></property>
                         <property name="wordWrap"><bool>true</bool></property>
                        </widget>
                       </item>

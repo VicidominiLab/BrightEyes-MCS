@@ -137,7 +137,8 @@ def validate_request(c):
             end = start + (c[{"x": "pixels", "y": "lines", "z": "frames"}[axis]] - 1) * step
             if min(start, end) + min(array) < -32768 or max(start, end) + max(array) > 32767:
                 raise ValueError(f"Circular {axis.upper()} scan exceeds physical DAC range")
-    base = {k: v for k, v in c.items() if k not in FIELDS}
+    from .sync import SyncSettings
+    base = {k: v for k, v in c.items() if k not in FIELDS and k not in SyncSettings.__dataclass_fields__}
     if dfd:
         if (c.get("dfd_scope"), c.get("dfd_trigger_group_count")) != ("circular_point", 1):
             raise ValueError("The current GUI requires ungrouped circular-point DFD windows")

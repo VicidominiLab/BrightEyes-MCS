@@ -20,6 +20,22 @@ from brighteyes_mcs.acquisition.manager import McsManager
 
 class TestMcsManager(unittest.TestCase):
 
+    def test_second_start_cannot_replace_a_running_scientific_epoch(self):
+        instance = McsManager()
+        instance.previewProcess = MagicMock()
+        instance.previewProcess.is_alive.return_value = True
+        original = instance.scientific_state
+        with self.assertRaisesRegex(RuntimeError, "Stop the scientific worker"):
+            instance.run()
+        self.assertIs(instance.scientific_state, original)
+
+    def test_native_producer_error_reaches_acquisition_error(self):
+        from types import SimpleNamespace
+        instance = McsManager()
+        instance.fpga_handle = SimpleNamespace(configuration={
+            "ni_state": SimpleNamespace(status=SimpleNamespace(error="native FIFO failed"))})
+        self.assertEqual(instance.get_acquisition_error(), "native FIFO failed")
+
     def test_idle_trace_and_fcs_reset_without_preview_process(self):
         instance = McsManager()
         instance.previewProcess = None
@@ -28,8 +44,10 @@ class TestMcsManager(unittest.TestCase):
         instance.previewProcess = MagicMock()
         instance.trace_reset()
         instance.FCS_reset()
-        instance.previewProcess.trace_reset.assert_called_once_with()
-        instance.previewProcess.FCS_reset.assert_called_once_with()
+        self.assertEqual(instance.processing_state.requested.trace_reset, 2)
+        self.assertEqual(instance.processing_state.requested.fcs_reset, 2)
+        instance.previewProcess.trace_reset.assert_not_called()
+        instance.previewProcess.FCS_reset.assert_not_called()
 
     def test_timestamp_restart_never_starts_intensity_receiver_or_storage(self):
         for model in (DETECTOR_PISPAD23_TS_UIMG,):
@@ -50,7 +68,7 @@ class TestMcsManager(unittest.TestCase):
                 instance.fpga_handle.set_list_fifos_to_read_continously.assert_called_with([])
                 if model == DETECTOR_PISPAD23_TS_UIMG:
                     self.assertTrue(instance.previewProcess.is_alive())
-                    self.assertIn("shared_fingerprint", instance.detector_pipeline.worker.shared_objects)
+                    self.assertIn("shared_fingerprint", instance.detector_pipeline.worker.shared_objects["preview_channel"].specs)
                 instance.stopPreview()
                 instance.stopAcquisition()
             instance.acquisition_storage.start.assert_not_called()
@@ -70,10 +88,9 @@ class TestMcsManager(unittest.TestCase):
                     instance.run()
                     self.assertIsInstance(instance.h5_manager_process, H5ManagerProcess)
                     self.assertTrue(instance.h5_manager_process.is_alive())
-                    self.assertIs(instance.previewProcess.shared_objects["h5_command_queue"],
-                                  instance.h5_command_queue)
-                    H5ManagerProcessClient(instance.h5_command_queue,
-                                           instance.h5_response_queue).shutdown()
+                    self.assertIs(instance.previewProcess.shared_objects["storage_service"],
+                                  instance.h5_service)
+                    H5ManagerProcessClient(instance.h5_service).shutdown()
                 finally:
                     instance.stopPreview()
                     instance.stopAcquisition()
@@ -168,7 +185,7 @@ class TestMcsManager(unittest.TestCase):
 
     def test_acquisition_is_done_returns_true_if_done(self):
         instance = McsManager()
-        instance.acquisition_done_event.is_set = MagicMock(return_value=True)
+        instance.scientific_state.progress.publish(done=True)
 
         result = instance.acquisition_is_done()
 
@@ -176,7 +193,7 @@ class TestMcsManager(unittest.TestCase):
 
     def test_acquisition_is_almost_done_returns_true_if_almost_done(self):
         instance = McsManager()
-        instance.acquisition_almost_done_event.is_set = MagicMock(return_value=True)
+        instance.scientific_state.progress.publish(draining=True)
 
         result = instance.acquisition_is_almost_done()
 
@@ -379,6 +396,8 @@ class TestMcsManager(unittest.TestCase):
         instance.readRegistersDict = MagicMock()
         instance.dataProcess = MagicMock()
         instance.previewProcess = MagicMock()
+        instance.dataProcess.is_alive.return_value = False
+        instance.previewProcess.is_alive.return_value = False
         instance.do_not_save_event.is_set = MagicMock(return_value=True)
         fake_pipeline = MagicMock()
         fake_pipeline.make_receiver_queue.return_value = MagicMock()
@@ -412,17 +431,14 @@ class TestMcsManager(unittest.TestCase):
 
     def test_getPreviewImage_returns_correct_array(self):
         instance = McsManager()
-        instance.shared_image_xy = MagicMock()
-        instance.shared_image_xy.get_numpy_handle = MagicMock(return_value=np.array([[1, 2], [3, 4]]))
-        instance.shared_image_xy.get_lock = MagicMock()
+        instance.shared_image_xy = np.array([[1, 2], [3, 4]])
 
         result = instance.getPreviewImage()
 
         self.assertTrue((result == np.array([[1, 2], [3, 4]])).all())
 
     def test_getTrace_in_dfd_mode_returns_counts_per_second(self):
-        with patch("brighteyes_mcs.acquisition.manager.mp.Manager", return_value=MagicMock()):
-            instance = McsManager()
+        instance = McsManager()
         instance.dfd_enable = True
         instance.time_resolution = 2.0
         instance.clk_multiplier = 2
@@ -430,19 +446,15 @@ class TestMcsManager(unittest.TestCase):
         instance.trace_sample_per_bins = 5
         instance.expected_words_data_per_frame_digital = 80
         instance.trace_pos = MagicMock(value=0)
-        instance.loc_previewed = {"stream_out_main": MagicMock(value=10)}
-        instance.shared_trace = MagicMock()
-        instance.shared_trace.get_numpy_handle = MagicMock(
-            return_value=np.array(
+        instance.scientific_state.progress.publish(main_samples=10)
+        instance.shared_trace = (np.array(
                 [
                     [0.0, 1.0, 2.0, 3.0],
                     [10.0, 20.0, 30.0, 40.0],
                 ]
             )
         )
-        instance.shared_trace_dfd = MagicMock()
-        instance.shared_trace_dfd.get_numpy_handle = MagicMock(
-            return_value=np.array(
+        instance.shared_trace_dfd = (np.array(
                 [
                     [0.0, 1.0, 2.0, 3.0],
                     [4.0, 8.0, 12.0, 16.0],

@@ -489,7 +489,8 @@ class FakeClient:
         return {"command": name}
 
 
-def test_slow_status_request_does_not_block_decoding():
+def test_slow_status_request_does_not_block_decoding(monkeypatch):
+    monkeypatch.setattr("brighteyes_mcs.acquisition.flare.STATUS_POLL_SECONDS", 0.001)
     config = configuration(frames=1, repetitions=1)
     settings = FlareSettings(
         host="127.0.0.1", bind_host="127.0.0.1", receiver_host="127.0.0.1", receiver_port=0,
@@ -810,7 +811,7 @@ def test_finite_acquisition_streams_before_start_response_and_saves_losslessly(t
 
 
 @pytest.mark.parametrize("truncate,service_error", [(True, False), (False, True)])
-def test_capture_failure_stays_partial_without_silently_stopping_hardware(
+def test_capture_failure_stays_partial_and_resets_outputs(
     tmp_path, truncate, service_error
 ):
     config = configuration()
@@ -826,7 +827,8 @@ def test_capture_failure_stays_partial_without_silently_stopping_hardware(
     metadata = json.loads((tmp_path / "bad.flare.json").read_text())
     assert metadata["complete"] is False
     assert "stop" not in fake.calls
-    assert result["recovery_required"] is True
+    assert result["outputs_reset"] is True
+    assert result["recovery_required"] is False
 
 
 def test_cancel_before_configuration_does_not_touch_scan():
@@ -839,7 +841,7 @@ def test_cancel_before_configuration_does_not_touch_scan():
     assert fake.calls == []
 
 
-def test_start_failure_preserves_original_error_without_retry_or_reset(tmp_path):
+def test_start_failure_preserves_original_error_and_attempts_reset(tmp_path):
     settings = FlareSettings(
         host="127.0.0.1", bind_host="127.0.0.1", receiver_host="127.0.0.1", receiver_port=0
     )
@@ -847,8 +849,10 @@ def test_start_failure_preserves_original_error_without_retry_or_reset(tmp_path)
     command = fake.command
 
     def failed_start(name):
-        command(name)
-        raise FlareError("start response was lost")
+        result = command(name)
+        if name == "start":
+            raise FlareError("start response was lost")
+        return result
 
     fake.command = failed_start
     result = FlareAcquisition(
@@ -859,8 +863,9 @@ def test_start_failure_preserves_original_error_without_retry_or_reset(tmp_path)
     ).run()
     assert result["complete"] is False
     assert result["error"] == "start response was lost"
-    assert fake.calls == ["configure", "start"]
-    assert result["recovery_required"] is True
+    assert fake.calls == ["configure", "start", "reset"]
+    assert result["outputs_reset"] is True
+    assert result["recovery_required"] is False
 
 
 def test_selected_channel_changes_preview_without_narrowing_saved_counts(tmp_path):
@@ -925,3 +930,60 @@ def test_disk_writer_failure_cannot_report_a_successful_capture(tmp_path, monkey
     with h5py.File(tmp_path / "full.h5") as output:
         assert not output.attrs["complete"]
         assert output.attrs["stored_bins"] == 0
+
+
+def test_short_capture_does_not_poll_status_in_background():
+    settings = FlareSettings(host="127.0.0.1", receiver_host="127.0.0.1", receiver_port=0)
+    device = FakeClient(settings, configuration())
+    poll = Mock()
+    clients = iter((device, poll))
+    result = FlareAcquisition(settings, configuration(), client_factory=lambda _: next(clients)).run()
+    assert result["complete"], result
+    poll.status.assert_not_called()
+
+
+def test_failed_reset_preserves_acquisition_error_and_clears_output_requests():
+    from brighteyes_mcs.acquisition.detectors.flare.controls import FlareLiveControls
+    settings = FlareSettings(host="127.0.0.1", receiver_host="127.0.0.1", receiver_port=0)
+    device = FakeClient(settings, configuration(), truncate=True)
+    device.write_register = lambda name, value: {"name": name, "value": value}
+    command = device.command
+    controls = FlareLiveControls()
+    controls.request({"laser_1_enable": 1})
+
+    def fail_reset(name):
+        if name == "reset":
+            raise FlareError("reset connection lost")
+        return command(name)
+
+    device.command = fail_reset
+    result = FlareAcquisition(settings, configuration(), live_controls=controls,
+                              client_factory=lambda _: device).run()
+    assert "EOF/byte count" in result["error"]
+    assert result["reset_error"] == "reset connection lost"
+    assert result["recovery_required"]
+    assert not result.get("outputs_reset")
+    assert not controls.has_pending()
+    assert controls.requested()["laser_1_enable"] == 0
+
+
+def test_busy_device_before_configuration_is_not_reset():
+    settings = FlareSettings()
+    device = FakeClient(settings, configuration())
+    device.require_idle = Mock(side_effect=FlareError("device busy"))
+    result = FlareAcquisition(settings, configuration(), client_factory=lambda _: device).run()
+    assert result["error"] == "device busy"
+    assert device.calls == []
+
+
+def test_file_finalization_failure_also_resets_outputs(tmp_path, monkeypatch):
+    settings = FlareSettings(host="127.0.0.1", receiver_host="127.0.0.1", receiver_port=0)
+    device = FakeClient(settings, configuration())
+    monkeypatch.setattr("brighteyes_mcs.acquisition.flare.FlareRecording.finish",
+                        Mock(side_effect=OSError("disk failure")))
+    result = FlareAcquisition(settings, configuration(), filename=tmp_path / "disk.h5",
+                              client_factory=lambda _: device).run()
+    assert not result["complete"]
+    assert "disk failure" in result["error"]
+    assert result["outputs_reset"]
+    assert device.calls[-1] == "reset"

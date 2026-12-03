@@ -52,20 +52,39 @@ point for new plug-ins.
 
 ## GUI direction
 
-`MainWindow` remains the legacy composition root, but new behavior belongs in a
-controller or service. Continue extracting one user workflow at a time:
+`MainWindow` is the composition root and owns widgets, signals and timers.
+Presentation state belongs to Qt-independent capability models in
+`ui/controllers/presentation_state.py`. Existing window attributes remain views
+of those fields through explicit `StateField` descriptors. Its entry points
+delegate to capability adapters in `ui/qt`:
+`ConfigurationForm` owns configuration and widget mapping, `AcquisitionPresenter`
+coordinates preparation/start/completion/stop, `PreviewPresenter` coordinates
+display updates, and `RemoteControls` owns HTTP and TTM orchestration. Constructors
+take named state, widget references, callback ports and services. They hold no
+window object and cannot inspect arbitrary window attributes. A QWidget parent
+is passed only where dialogs and child widgets need one.
 
-Pure scan-duration and ETA calculations already live in the statistics controller.
-Timers and widget updates stay in `MainWindow`. Further extraction candidates are:
+Pure scan-duration and ETA calculations remain in the statistics controller.
+Configuration migrations belong in storage, alongside configuration and metadata
+translation. Common HDF5 configuration groups use one storage helper for both
+normal and triggered recordings. Generated Designer files remain data-only.
 
-1. acquisition setup/start/stop into an acquisition presenter;
-2. preview rendering into a preview presenter and focused Qt view;
-3. configuration widget mapping into a form adapter;
-4. TTM and HTTP panels into independent widgets;
-5. generated Designer files remain data-only and are never edited manually.
+`workflow_bindings.py` is the sole composition and compatibility boundary for
+these adapters. Bound callbacks preserve window signal/plug-in entry points.
+The `ui.qt` package exports `MainWindow` lazily, so importing a standalone widget
+or workflow does not import the full composition root.
+Normal windows share the model directly; the namespace bridge preserves existing
+unbound entry points and synchronizes callback side effects for legacy callers.
+The lifecycle controller consumes the same run state for GUI and REST status.
+`ScanParameters` captures a run's settings and computes register values without
+Qt. Serialized configuration keys and HDF5 metadata remain storage contracts.
 
-This incremental presenter approach allows hardware validation after each slice
-instead of replacing the full GUI in one untestable rewrite.
+The scientific loop uses an explicit `ScientificRun` context and separate
+request, input, decoding, completion and reset stages. Per-tick preview counters
+are carried in `PreviewTick`; frame labels, traces, images, completion and backlog
+have separate update methods. These contexts retain array references and exact
+integer counters rather than converting acquisition payloads to generic objects.
+See the [cleanup plan and evidence](legacy-cleanup-plan.md#implementation-evidence).
 
 ## Compatibility checks
 
@@ -80,6 +99,9 @@ by multiprocessing primitive creation. Real in-process QtConsole tests also run
 in a separate interpreter to isolate Jupyter/Qt lifetimes from the rest of the
 suite. The normal pytest run excludes the `qt_isolated` marker; the CI template
 runs both isolated suites using the commands in [CONTRIBUTING.md](../CONTRIBUTING.md).
+The console suite keeps one module-scoped `QApplication` alive across all kernel
+lifetimes, matching the desktop application's ownership. Releasing it between
+consoles can allow queued Qt/Jupyter callbacks to race with native destruction.
 
 ## Runtime paths
 

@@ -22,6 +22,7 @@ from ..storage.flare import FlareRecording
 
 
 log = logging.getLogger(__name__)
+STATUS_POLL_SECONDS = 5.0
 
 
 def _preview_snapshot_interval(image, dfd):
@@ -71,6 +72,7 @@ class FlareAcquisition:
         initial_preview=None,
         live_controls=None,
         client_factory=FlareClient,
+        external_timing=False,
     ):
         self.settings = settings.validate()
         if settings.mode != "master":
@@ -79,12 +81,17 @@ class FlareAcquisition:
             )
         self.configuration = validate_configuration(configuration)
         self.dfd = is_dfd(self.configuration)
+        self.external_timing = external_timing
+        if external_timing and (self.dfd or self.configuration["bins_per_pixel"] != 1
+                                or self.configuration.get("circular_scan_enable")):
+            raise ValueError("External Flare capture requires intensity raster with one bin per pixel")
         self.filename = filename
         self.raw_only = raw_only
         self.on_snapshot = on_snapshot or (lambda snapshot: None)
         self.client_factory = client_factory
         self.live_controls = live_controls
         self.cancel = threading.Event()
+        self.session_control = None
         self.received_bytes = 0
         self._receiver_error = None
         self._eof = threading.Event()
@@ -106,12 +113,19 @@ class FlareAcquisition:
         # The acquisition worker owns commands. UI cancellation never blocks Qt.
         self.cancel.set()
 
+    def _cancel_requested(self):
+        return self.cancel.is_set() or (
+            self.session_control is not None and self.session_control.cancel_requested
+        )
+
     def run(self):
         metrics = FlareMetrics()
         client = self.client_factory(self.settings)
         log_throughput = None
         recording = None
         decoder = None
+        fingerprint_saturation = np.zeros(0)
+        count_bits = 32
         listener = connection = thread = None
         poll_thread = None
         stop_poll = threading.Event()
@@ -123,6 +137,7 @@ class FlareAcquisition:
             "configurationGUI": getattr(self, "gui_metadata", {}),
         }
         started = False
+        hardware_touched = False
         chunks = queue.Queue(maxsize=64)
         try:
             metadata["discovery"] = client.discover()
@@ -140,8 +155,12 @@ class FlareAcquisition:
                 validate_configuration(self.configuration)
             if modern:
                 v19.validate_widths(self.configuration, client.firmware)
+            sync_fields = {}
+            if self.external_timing:
+                from .detectors.flare.sync import SyncSettings
+                sync_fields = SyncSettings(scan_enable=0, sync_external_enable=1).configuration(client)
             check_transport(self.configuration, client.firmware["clock_hz"], self.settings)
-            if self.cancel.is_set():
+            if self._cancel_requested():
                 raise InterruptedError("Flare acquisition cancelled before configuration")
             # GUI writes wait in their own worker while reset/configuration runs.
             # Restore the latest requests after reset, including laser enables.
@@ -167,6 +186,9 @@ class FlareAcquisition:
                     requested.setdefault("laser_enable_mask", sum(
                         1 << i for i in range(4) if desired.get(f"laser_{i + 1}_enable", 0)
                     ))
+                if self.external_timing:
+                    requested.update(sync_fields, laser_enable_mask=0)
+                hardware_touched = True
                 response = client.configure(requested)
                 accepted = (v19.validate_accepted(requested, response, client.firmware["clock_hz"]) if modern else
                             validate_accepted(requested, response, client.firmware["clock_hz"])
@@ -198,6 +220,9 @@ class FlareAcquisition:
                     requested_configuration=requested,
                     bin_bytes=size,
                 )
+                if self.external_timing:
+                    metadata["timing_source"] = "external"
+                    metadata["dwell_is_nominal"] = True
             if self.filename:
                 recording = FlareRecording(self.filename, accepted, raw_only=self.raw_only)
             listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -307,9 +332,9 @@ class FlareAcquisition:
 
             thread = threading.Thread(target=receive, name="Flare receiver", daemon=True)
             thread.start()
-            if self.cancel.is_set():
+            if self._cancel_requested():
                 raise InterruptedError("Flare acquisition cancelled before start")
-            # An ambiguous start failure must not be retried or silently reset.
+            # A lost START response still requires failure cleanup; never retry START.
             with self.live_controls.io_lock if self.live_controls else nullcontext():
                 started = True
                 stream = client.command("start")
@@ -319,6 +344,8 @@ class FlareAcquisition:
             metadata["run_id"] = stream["run_id"] if modern else client.read_register("run_id")["value"]
             if modern:
                 v19.validate_stream(stream, accepted)
+            if self.external_timing:
+                self.on_snapshot({"image": self._image.copy(), "waiting_for_external_timing": True})
             if self.dfd and not modern and any(stream.get(key) != accepted[key] for key in (
                 "stream_format", "stream_format_version", "record_bytes", "stream_channels", "histogram_bins",
                 "total_records", "total_bytes", "reference_channel_index", "detector_channels",
@@ -379,7 +406,9 @@ class FlareAcquisition:
                 # never prevent the decoder from draining received data.
                 poll_client = self.client_factory(self.settings)
                 try:
-                    while not stop_poll.is_set():
+                    # Short captures need no heartbeat. TCP reception and its
+                    # inactivity timeout detect stalls between these checks.
+                    while not stop_poll.wait(STATUS_POLL_SECONDS):
                         try:
                             sample = (poll_client.status(), None)
                         except Exception as error:
@@ -389,7 +418,7 @@ class FlareAcquisition:
                         except queue.Empty:
                             pass
                         poll_results.put_nowait(sample)
-                        if sample[1] is not None or stop_poll.wait(0.2):
+                        if sample[1] is not None:
                             break
                 finally:
                     poll_client.close()
@@ -397,7 +426,7 @@ class FlareAcquisition:
             poll_thread = threading.Thread(target=poll_status, name="Flare status", daemon=True)
             poll_thread.start()
             while True:
-                if self.cancel.is_set():
+                if self._cancel_requested():
                     raise InterruptedError("Flare acquisition cancelled")
                 if self._receiver_error:
                     raise self._receiver_error
@@ -435,9 +464,10 @@ class FlareAcquisition:
                 if len(counts):
                     now = time.monotonic()
                     if self.display_state is not None and now - last_display_update >= 0.1:
-                        # Manager reads are synchronous IPC. Fetch all settings
-                        # together at preview cadence, never once per packet.
-                        display = self.display_state.copy()
+                        # Typed IPC settings or an in-process settings source
+                        # used by standalone integrations. Never read per packet.
+                        display = (self.display_state.read() if hasattr(self.display_state, "read")
+                                   else self.display_state.copy())
                         last_display_update = now
                     generation = display.get("trace_reset_generation", 0)
                     if generation != trace_reset_generation:
@@ -549,7 +579,7 @@ class FlareAcquisition:
                     or final.get("acquisition_error")
                 ):
                     break
-                if self.cancel.wait(0.05):
+                if self.cancel.wait(0.5) or self._cancel_requested():
                     raise InterruptedError("Flare acquisition cancelled")
             metadata["final_status"] = status
             if v19.count_overflow(status):
@@ -655,6 +685,13 @@ class FlareAcquisition:
                 metadata.setdefault("error", str(self._receiver_error))
             metadata["receiver_bytes"] = self.received_bytes
             if decoder is not None:
+                metadata["count_bits"] = count_bits
+                metadata["saturated"] = bool(np.any(fingerprint_saturation)) or v19.count_overflow(
+                    metadata.get("final_status", {})
+                )
+            if hardware_touched and not metadata["complete"] and metadata["result"] != "cancelled":
+                self._reset_outputs_after_failure(client, metadata)
+            if decoder is not None:
                 metadata["validated_bins"] = decoder.index
                 if self.dfd:
                     metadata["validated_records"] = decoder.index
@@ -682,5 +719,21 @@ class FlareAcquisition:
                         result="partial",
                         error=f"Flare file finalization failed: {error}",
                     )
+                    if hardware_touched and not (metadata.get("outputs_reset") or metadata.get("reset_error")):
+                        self._reset_outputs_after_failure(client, metadata)
             client.close()
         return metadata
+
+    def _reset_outputs_after_failure(self, client, metadata):
+        """Keep the original acquisition error even if hardware cleanup fails."""
+        try:
+            with self.live_controls.io_lock if self.live_controls else nullcontext():
+                if self.live_controls:
+                    self.live_controls.safe_outputs()
+                metadata["reset_result"] = client.command("reset")
+            metadata["outputs_reset"] = True
+            metadata["recovery_required"] = False
+        except Exception as reset_error:
+            metadata["reset_error"] = str(reset_error)
+            metadata["recovery_required"] = True
+            log.error("Flare failure reset could not be confirmed: %s", reset_error)

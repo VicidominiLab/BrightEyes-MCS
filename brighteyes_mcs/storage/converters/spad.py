@@ -19,7 +19,7 @@ from ...acquisition.detectors.models import (
     normalize_detector_model,
 )
 from .pispad23 import convert_pispad23_raw_acquisition
-from ...acquisition.workers.acquisition_loop import (
+from ...acquisition.workers.scientific_coordinates import (
     accumulate_unordered_sum_4d,
     decode_pointer_list,
 )

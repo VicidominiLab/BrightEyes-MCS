@@ -1,7 +1,3 @@
-import importlib
-import multiprocessing as mp
-import queue
-import sys
 import tempfile
 import types
 import unittest
@@ -11,95 +7,47 @@ from unittest.mock import patch
 import h5py
 import numpy as np
 
-from brighteyes_mcs.acquisition.detectors.backends import DETECTOR_PISPAD23
+from brighteyes_mcs.acquisition.detectors.models import DETECTOR_PISPAD23
 from brighteyes_mcs.storage.converters.spad import (
     _detect_streams,
     _load_metadata,
     convert_raw_acquisition,
 )
-from brighteyes_mcs.acquisition.workers.detectors.spad.raw_writer import (
-    SpadRawStreamWriterProcess,
-)
-from brighteyes_mcs.acquisition.manager import create_i64_counter
+from brighteyes_mcs.acquisition.raw_recording import RawRecording
+from brighteyes_mcs.acquisition.scientific_state import ScientificState
 
 
 class TestRawStreamLargeCounters(unittest.TestCase):
     def test_i64_counter_keeps_values_above_u32(self):
-        counter = create_i64_counter(2**32 + 10)
-
-        counter.value += 100
-
-        self.assertEqual(counter.value, 2**32 + 110)
-
-    def test_manager_i64_counter_keeps_values_above_u32(self):
-        with mp.Manager() as manager:
-            counter = manager.Value("q", 2**32 + 10)
-
-            counter.value += 100
-
-            self.assertEqual(counter.value, 2**32 + 110)
+        state = ScientificState()
+        try:
+            state.preprocessing.publish(main_words=2**32+110)
+            self.assertEqual(state.preprocessing.main_words, 2**32+110)
+        finally:
+            state.close()
 
     def test_raw_writer_progress_uses_i64_word_counters(self):
-        loc_acquired = {
-            "stream_out_main": create_i64_counter(2**32 + 5),
-            "stream_out_aux": create_i64_counter(),
-        }
-        loc_previewed = {
-            "stream_out_main": create_i64_counter(),
-            "stream_out_aux": create_i64_counter(),
-        }
-        last_preprocessed_len = {
-            "stream_out_main": create_i64_counter(),
-            "stream_out_aux": create_i64_counter(),
-        }
-        shared_dict = {
-            "expected_words_data_digital": 2**32 + 1000,
-            "expected_words_data_analog": 0,
-            "expected_words_data_per_frame_digital": 100,
-            "expected_words_data_per_frame_analog": 0,
-            "shape": [1, 1, 1],
-        }
-        writer = SpadRawStreamWriterProcess(
-            queue.Queue(),
-            ["stream_out_main"],
-            {"stream_out_main": "unused.raw"},
-            loc_acquired,
-            loc_previewed,
-            last_preprocessed_len,
-            acquisition_done=types.SimpleNamespace(clear=lambda: None, set=lambda: None),
-            acquisition_almost_done=types.SimpleNamespace(clear=lambda: None, set=lambda: None),
-            shared_dict=shared_dict,
-        )
-
-        writer._update_progress("stream_out_main", 123, 123 * 8)
-
-        self.assertEqual(loc_acquired["stream_out_main"].value, 2**32 + 128)
-        self.assertEqual(loc_previewed["stream_out_main"].value, 2**32 + 128)
-        self.assertEqual(last_preprocessed_len["stream_out_main"].value, 123)
-        self.assertEqual(shared_dict["stream_out_main_bytes_written"], 123 * 8)
-        self.assertEqual(shared_dict["last_packet_size"], 123)
+        recording = RawRecording(active_fifos=["stream_out_main"],
+            paths={"stream_out_main": "unused.raw"}, expected_words={"stream_out_main": 2**32 + 1000},
+            frame_words={"stream_out_main": 100}, z_frames=1)
+        try:
+            recording.progress.record_packet("stream_out_main", 2**32 + 5, frame_words=100, z_frames=1)
+            recording.progress.record_packet("stream_out_main", 123, frame_words=100, z_frames=1)
+            self.assertEqual(recording.progress.main_words, 2**32 + 128)
+            self.assertEqual(recording.progress.main_last_words, 123)
+            self.assertEqual(recording.progress.main_bytes_written, (2**32 + 128) * 8)
+            self.assertEqual(recording.progress.last_packet_words, 123)
+        finally:
+            recording.close()
 
     def test_raw_writer_expected_bytes_are_uint64_words(self):
-        shared_dict = {
-            "expected_words_data_digital": 2**32 + 1,
-            "expected_words_data_analog": 0,
-            "expected_words_data_per_frame_digital": 1,
-            "expected_words_data_per_frame_analog": 0,
-            "shape": [1, 1, 1],
-        }
-        writer = SpadRawStreamWriterProcess(
-            queue.Queue(),
-            ["stream_out_main"],
-            {"stream_out_main": "unused.raw"},
-            {"stream_out_main": create_i64_counter(), "stream_out_aux": create_i64_counter()},
-            {"stream_out_main": create_i64_counter(), "stream_out_aux": create_i64_counter()},
-            {"stream_out_main": create_i64_counter(), "stream_out_aux": create_i64_counter()},
-            acquisition_done=types.SimpleNamespace(clear=lambda: None, set=lambda: None),
-            acquisition_almost_done=types.SimpleNamespace(clear=lambda: None, set=lambda: None),
-            shared_dict=shared_dict,
-        )
-
-        self.assertEqual(writer._expected_bytes("stream_out_main"), (2**32 + 1) * 8)
+        recording = RawRecording(active_fifos=["stream_out_main"],
+            paths={"stream_out_main": "unused.raw"}, expected_words={"stream_out_main": 2**32 + 1},
+            frame_words={"stream_out_main": 1}, z_frames=1)
+        try:
+            self.assertEqual(recording.config.main_expected_words * 8, (2**32 + 1) * 8)
+        finally:
+            recording.close()
 
 
 class TestRustFifoReaderConfiguration(unittest.TestCase):
@@ -108,7 +56,8 @@ class TestRustFifoReaderConfiguration(unittest.TestCase):
 
         class FakeBitfile:
             signature = "SIG"
-            fifos = {"stream_out_main": object(), "stream_out_aux": object()}
+            fifos = {"stream_out_main": types.SimpleNamespace(number=7),
+                     "stream_out_aux": types.SimpleNamespace(number=13)}
 
             def __init__(self, _bitfile):
                 pass
@@ -117,31 +66,22 @@ class TestRustFifoReaderConfiguration(unittest.TestCase):
             def __init__(self, *args, **kwargs):
                 captured.append(kwargs)
 
-            def get_conf(self):
-                return {}
-
             def thread_start(self):
                 pass
 
-        fake_nifpga = types.SimpleNamespace(Bitfile=FakeBitfile)
-        fake_recv = types.SimpleNamespace(NifpgaFastFifoRecv=FakeFastFifoRecv)
+            def thread_stop(self):
+                pass
 
-        with patch.dict(
-            sys.modules,
-            {"nifpga": fake_nifpga, "nifpga_fast_fifo_recv": fake_recv},
-        ):
-            sys.modules.pop("brighteyes_mcs.acquisition.fifo", None)
-            module = importlib.import_module("brighteyes_mcs.acquisition.fifo")
-            module.RustFastFifoReader(
-                "bitfile.lvbitx",
-                ["stream_out_main", "stream_out_aux"],
-                chunk_digital=16,
-                chunk_analog=32,
-                requested_fifo_depth=1000,
-            )
-
-        min_packets = [item["min_packet"] for item in captured]
-        self.assertEqual(min_packets, [16, 32])
+        from brighteyes_mcs.acquisition import fifo as module
+        channels = {name: types.SimpleNamespace(block_words=131072, stream=object())
+                    for name in FakeBitfile.fifos}
+        with patch.object(module.nifpga, "Bitfile", FakeBitfile), patch.object(
+                module.nifpga_fast_fifo_recv, "NifpgaFastFifoRecvStreamBox", FakeFastFifoRecv):
+            reader = module.NativeStreamFifoReader("bitfile.lvbitx", channels,
+                digital_chunk=16, analog_chunk=32, requested_depth=1000, ni_address="RIO0")
+            reader.close()
+        self.assertEqual([item["min_packet"] for item in captured], [16, 32])
+        self.assertEqual([item["fifo"] for item in captured], [7, 13])
 
 
 class TestRawMetadataCompatibility(unittest.TestCase):

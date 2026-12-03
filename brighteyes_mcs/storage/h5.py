@@ -5,24 +5,16 @@ from decimal import Decimal
 import h5py
 import multiprocessing as mp
 import numpy as np
-from PySide6.QtCore import QByteArray, QBuffer, QIODevice
 
 from brighteyes_mcs.logging_setup import logger
 from ..storage.h5_schema import DATA_FORMAT_VERSION
 from ..storage.legacy_names import translate_metadata_names
+from .process_transport import StorageProducer
 
-
-
-try:
-    import pyqtgraph as pg
-except:
-    print("pyqtgraph not found")
 
 
 class H5Manager:
-    def __init__(self, filenameh5, new_file=True, shm_number_of_threads_h5=None, *, exclusive=False):
-        self.shm_number_of_threads_h5 = shm_number_of_threads_h5
-        print(shm_number_of_threads_h5)
+    def __init__(self, filenameh5, new_file=True, *, exclusive=False):
 
         if new_file:
             self.h5file = h5py.File(filenameh5, "x" if exclusive else "w")
@@ -62,7 +54,6 @@ class H5Manager:
         # Writes are already asynchronous at process level (H5ManagerProcess).
         # Avoid per-frame Python thread creation overhead here.
         self._add_to_dataset(dataset_name, buffer_for_save, current_rep, current_z)
-        self.update_threads_number()
 
     def create_dataset(self, dataset_name, shape, dtype, *, chunks=None, fillvalue=None):
         self.h5file.create_dataset(dataset_name, shape=shape, dtype=dtype,
@@ -86,7 +77,6 @@ class H5Manager:
         # debug(self.h5dset[dataset_name].shape, buffer_for_save.shape)
 
     def close(self):
-        self.update_threads_number()
         logger.debug("h5 closed")
         self.h5file.close()
 
@@ -94,10 +84,6 @@ class H5Manager:
         # Thread pool removed: this manager executes writes synchronously
         # inside the dedicated H5 process.
         return 0
-
-    def update_threads_number(self):
-        if self.shm_number_of_threads_h5 is not None:
-            self.shm_number_of_threads_h5.value = self.get_number_of_threads()
 
     def metadata_add_dict(self, group_name, mydict=None, *, legacy_name_map=None):
         """Store metadata, optionally translating runtime names for legacy HDF5."""
@@ -136,8 +122,10 @@ class H5Manager:
     def metadata_add_thumbnail(self, image):
         logger.debug("metadata_add_thumbnail")
         try:
+            from PySide6.QtCore import QByteArray, QBuffer, QIODevice
+            from pyqtgraph.exporters import ImageExporter
             # get the current projection save in JPEG inside the HDF5
-            exporter = pg.exporters.ImageExporter(image)
+            exporter = ImageExporter(image)
             exporter.parameters()["width"] = 200
             image_bitmap = exporter.export(toBytes=True)
 
@@ -160,14 +148,12 @@ class H5Manager:
 
 
 class H5ManagerProcess(mp.Process):
-    def __init__(self, command_queue, response_queue, shm_number_of_threads_h5=None):
+    def __init__(self, service):
         super().__init__()
-        self.command_queue = command_queue
-        self.response_queue = response_queue
-        self.shm_number_of_threads_h5 = shm_number_of_threads_h5
+        self.service = service
 
     def _send_response(self, request_id, ok=True, result=None, error=None):
-        self.response_queue.put(
+        self.service.reply(self._origin,
             {
                 "request_id": request_id,
                 "ok": ok,
@@ -176,37 +162,32 @@ class H5ManagerProcess(mp.Process):
             }
         )
 
-    def _update_pending_counter(self, in_flight=0):
-        if self.shm_number_of_threads_h5 is None:
-            return
-        pending = in_flight
-        try:
-            pending += int(self.command_queue.qsize())
-        except Exception:
-            # qsize() can be unavailable on some platforms.
-            pass
-        self.shm_number_of_threads_h5.value = pending
-
     def run(self):
         h5mgr = None
+        file_owner = None
         keep_running = True
+        self.service.open_writer()
 
         while keep_running:
-            self._update_pending_counter(in_flight=0)
-            msg = self.command_queue.get()
+
+            self._origin, msg = self.service.next_command()
             cmd = msg.get("cmd")
             wait = msg.get("wait", False)
             request_id = msg.get("request_id")
             kwargs = msg.get("kwargs", {})
 
             try:
+                if h5mgr is not None and self._origin != file_owner:
+                    raise RuntimeError("The active recording belongs to another storage producer")
                 if cmd == "init":
+                    if h5mgr is not None:
+                        raise RuntimeError("Close the current recording before initializing another")
                     h5mgr = H5Manager(
                         kwargs["filenameh5"],
                         new_file=kwargs.get("new_file", True),
-                        shm_number_of_threads_h5=self.shm_number_of_threads_h5,
                         exclusive=kwargs.get("exclusive", False),
                     )
+                    file_owner = self._origin
                     result = True
 
                 elif cmd == "init_dataset":
@@ -220,7 +201,7 @@ class H5ManagerProcess(mp.Process):
                     result = True
 
                 elif cmd == "add_to_dataset":
-                    self._update_pending_counter(in_flight=1)
+
                     h5mgr.add_to_dataset(
                         kwargs["dataset_name"],
                         kwargs["buffer_for_save"],
@@ -252,27 +233,38 @@ class H5ManagerProcess(mp.Process):
                 else:
                     raise RuntimeError("Unknown H5ManagerProcess command: %s" % cmd)
 
+                with self.service.state.locked() as progress:
+                    progress.completed_commands += 1
+                    progress.completed_writes += int(cmd in ("add_to_dataset", "write_slice"))
+                    if cmd == "init":
+                        progress.recording_closed = False
+                    elif cmd in ("close", "shutdown"):
+                        progress.recording_closed = True
                 if wait:
                     self._send_response(request_id, ok=True, result=result)
-                self._update_pending_counter(in_flight=0)
+
 
             except Exception as ex:
                 logger.debug("%s %s", "H5ManagerProcess error", repr(ex))
                 if wait:
                     self._send_response(request_id, ok=False, error=repr(ex))
-                self._update_pending_counter(in_flight=0)
+                else:
+                    self.service.fail(ex)
+                    keep_running = False
+
 
         if h5mgr is not None:
             try:
                 h5mgr.close()
             except Exception as ex:
                 logger.debug("%s %s", "H5ManagerProcess close error", repr(ex))
+        self.service.state.stopped = True
+        self.service.close()
 
 
 class H5ManagerProcessClient:
-    def __init__(self, command_queue, response_queue, timeout=120):
-        self.command_queue = command_queue
-        self.response_queue = response_queue
+    def __init__(self, service, timeout=120, *, role="control"):
+        self.endpoint = StorageProducer(service, role)
         self.timeout = timeout
         self.request_id = 0
 
@@ -286,16 +278,13 @@ class H5ManagerProcessClient:
         if wait:
             req_id = self._next_request_id()
             msg["request_id"] = req_id
-            self.command_queue.put(msg)
-        else:
-            # Non-blocking enqueue for fire-and-forget writes.
-            self.command_queue.put_nowait(msg)
+        self.endpoint.submit(msg, self.timeout if timeout is None else timeout)
 
         if not wait:
             return None
 
         timeout_s = self.timeout if timeout is None else timeout
-        response = self.response_queue.get(timeout=timeout_s)
+        response = self.endpoint.receive_reply(timeout_s)
         if response.get("request_id") != req_id:
             raise RuntimeError("Unexpected H5ManagerProcess response id")
         if not response.get("ok", False):
@@ -330,8 +319,8 @@ class H5ManagerProcessClient:
         self._send("create_dataset", wait=True, dataset_name=dataset_name, shape=shape,
                    dtype=dtype, chunks=chunks, fillvalue=fillvalue)
 
-    def write_slice(self, dataset_name, index, values):
-        self._send("write_slice", wait=True, dataset_name=dataset_name, index=index, values=values)
+    def write_slice(self, dataset_name, index, values, *, wait=True):
+        self._send("write_slice", wait=wait, dataset_name=dataset_name, index=index, values=values)
 
     def set_attributes(self, path, attributes):
         self._send("set_attributes", wait=True, path=path, attributes=attributes)

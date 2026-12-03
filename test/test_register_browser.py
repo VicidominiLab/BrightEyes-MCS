@@ -276,7 +276,7 @@ def test_active_bitfile_metadata_is_cached_and_invalidated(app, tmp_path, monkey
     manager = SimpleNamespace(is_connected=False)
     editor = RegisterEditor(SimpleNamespace(mcs_manager=manager, ui=SimpleNamespace(lineEdit_fpgabitfile=line_edit)))
     reader = MagicMock(return_value=SimpleNamespace(registers={"gain": "metadata"}))
-    monkeypatch.setattr("brighteyes_mcs.ui.controllers.registers.nifpga.Bitfile", reader)
+    monkeypatch.setattr("nifpga.Bitfile", reader)
     assert editor.metadata() == {"gain": "metadata"}
     editor.metadata()
     reader.assert_called_once()
@@ -299,7 +299,7 @@ def test_bitfile_metadata_preserves_actual_names_and_configuration_aliases_remai
     window = SimpleNamespace(mcs_manager=SimpleNamespace(is_connected=False), ui=SimpleNamespace(
         lineEdit_fpgabitfile=line_edit, treeView=object(), treeView_2=object(), treeView_3=object()))
     register = SimpleNamespace(is_indicator=False)
-    monkeypatch.setattr("brighteyes_mcs.ui.controllers.registers.nifpga.Bitfile",
+    monkeypatch.setattr("nifpga.Bitfile",
                         lambda path: SimpleNamespace(registers={old: register}))
     editor = RegisterEditor(window)
     assert editor.metadata() == {old: register}
@@ -316,7 +316,7 @@ def test_bitfile_metadata_keeps_both_alias_spellings_and_obsolete_registers(app,
     bitfile.write_text("metadata provided by fake reader")
     line_edit = QLineEdit(str(bitfile))
     actual = {name: object() for name in (*REGISTER_ALIASES, *REGISTER_ALIASES.values(), "tag_yz_xor_x")}
-    monkeypatch.setattr("brighteyes_mcs.ui.controllers.registers.nifpga.Bitfile",
+    monkeypatch.setattr("nifpga.Bitfile",
                         lambda path: SimpleNamespace(registers=actual))
     window = SimpleNamespace(mcs_manager=SimpleNamespace(is_connected=False),
                              ui=SimpleNamespace(lineEdit_fpgabitfile=line_edit))

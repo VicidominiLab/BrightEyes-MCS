@@ -9,8 +9,7 @@ from ...acquisition.software_trigger import SoftwareTriggerSession
 from ...acquisition.detectors.models import DETECTOR_DISABLED, detector_uses_pispad23_timestamp, detector_uses_pispad23_pipeline
 from ...logging_setup import logger
 from ...storage.h5 import H5Manager
-from ...storage.legacy_names import LEGACY_H5_REGISTER_NAME_MAP
-from ...storage.h5_schema import legacy_raw_stream_metadata
+from ...storage.h5_schema import legacy_raw_stream_metadata, write_acquisition_configuration
 
 
 class SoftwareTriggerController:
@@ -187,10 +186,12 @@ class SoftwareTriggerController:
         try:
             self.session.poll()
             manager = self.window.mcs_manager
-            if manager.shared_dict.get("pispad23_uimg_error"):
-                raise RuntimeError(manager.shared_dict["pispad23_uimg_error"])
-            if manager.shared_dict.get("raw_writer_error"):
-                raise RuntimeError(manager.shared_dict["raw_writer_error"])
+            detector_error = manager.get_detector_status().get("error")
+            if detector_error:
+                raise RuntimeError(detector_error)
+            raw_error = manager.get_raw_error()
+            if raw_error:
+                raise RuntimeError(raw_error)
             for name in ("receiver", "preprocess", "preview", "raw_writer"):
                 process = manager.process_supervisor.get(name)
                 if process is not None and process.exitcode is not None:
@@ -240,14 +241,13 @@ class SoftwareTriggerController:
                         h5.metadata_add_dict("softwareTrigger", metadata)
                         group = h5.h5file["softwareTrigger"]
                         group.create_dataset("trigger_timestamps_unix", data=timestamps)
-                        h5.metadata_add_dict("configurationGUI_beforeStart",
-                            self.window._gui_config_for_h5(self.window.configurationGUI_dict_beforeStart))
-                        h5.metadata_add_dict("configurationFPGA", session.requested,
-                                             legacy_name_map=LEGACY_H5_REGISTER_NAME_MAP)
-                        h5.metadata_add_dict("configurationSpadFCSmanager", session.requested,
-                                             legacy_name_map=LEGACY_H5_REGISTER_NAME_MAP)
-                        h5.metadata_add_dict("configurationGUI",
-                            self.window._gui_config_for_h5(self.window.configurationGUI_dict_beforeStart))
+                        write_acquisition_configuration(
+                            h5,
+                            manager_configuration=session.requested,
+                            fpga_configuration=session.requested,
+                            gui_configuration=self.window.configurationGUI_dict_beforeStart,
+                            gui_before_start=self.window.configurationGUI_dict_beforeStart,
+                        )
                         if manager.raw_stream_mode:
                             h5.metadata_add_dict("rawStreamAcquisition", legacy_raw_stream_metadata(
                                 manager, spad_channels=self.window.spad_channels,

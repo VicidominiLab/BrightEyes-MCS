@@ -1,11 +1,13 @@
 """Pull Rust-process microimages and publish the standard MCS preview arrays."""
 
-import json
 import multiprocessing as mp
 import queue
 import signal
 import time
+from ...configuration_stream import ConfigurationStream
+from ...processing_requests import ProcessingState
 
+from .state import PiWorkerState
 from .microimage import MicroimagePreview
 from .microimage import MicroimageSnapshot
 from ....logging_setup import logged_worker, logger
@@ -22,66 +24,68 @@ class LibraryMicroimageWorker(mp.Process):
     native process launcher works inside this daemonic Python worker.
     """
 
-    def __init__(self, width, height, batch_size, shared_objects=None, shared_dict=None,
-                 *, snake=False, saving=None, mode="timestamp", acquisition_done=None):
+    def __init__(self, width, height, batch_size, shared_objects=None, configuration=None,
+                 *, snake=False, saving=None, mode="timestamp", processing_state=None):
         super().__init__(daemon=True)
         self.width, self.height = width, height
         self.batch_size = batch_size
         self.shared_objects = shared_objects
-        self.shared_dict = shared_dict if shared_dict is not None else {}
+        self.configuration = dict(configuration or {})
+        self.scientific_state = (shared_objects or {}).get("scientific_state")
         self.snake, self.saving = snake, saving
-        self.mode, self.acquisition_done = mode, acquisition_done
-        self.connected, self.done, self.stop_event = mp.Event(), mp.Event(), mp.Event()
-        self.commands = mp.Queue(maxsize=1)
-        self._heartbeat = mp.Value("Q", 0)
-        self._status = mp.Array("c", 16384)
-        self._publish_status(dict(state="waiting", finished=False, armed=False, error=""))
-        if shared_objects is not None:
-            self.shared_dict["pispad23_uimg_status"] = {}
-            self.shared_dict["pispad23_uimg_error"] = ""
+        self.mode = mode
+        self.state = PiWorkerState()
+        self.processing_state = processing_state if processing_state is not None else ProcessingState()
+        self.configuration_stream = ConfigurationStream()
+        self.startup_stream = ConfigurationStream()
+        self.startup_stream.publish(dict(configuration=self.configuration, saving=saving, snake=snake,
+            width=width, height=height, batch_size=batch_size, mode=mode))
+
+    def __getstate__(self):
+        # Startup documents travel through native streams, never process bootstrap.
+        return dict(self.__dict__, configuration=None, saving=None)
+
+    def __setstate__(self, values):
+        self.__dict__.update(values)
+
+    @property
+    def is_connected(self):
+        return self.state.progress.connected
+
+    @property
+    def has_finished(self):
+        return self.state.progress.worker_done
 
     def configure(self, options):
-        self.commands.put_nowait(dict(options))
+        self.configuration_stream.publish(dict(options))
 
     def statistics(self):
-        lock = self._status.get_lock()
-        if not lock.acquire(timeout=0.05):
-            return dict(state="unresponsive", finished=False, armed=False, error="")
-        try:
-            return json.loads(self._status.value)
-        finally:
-            lock.release()
+        return self.state.progress.statistics()
 
     @property
     def error(self):
-        return self.statistics().get("error", "")
+        return self.state.progress.error
 
-    def _publish_status(self, status):
-        status = dict(status)
-        status["error"] = status.get("error", "")[:2048]
-        with self._status.get_lock():
-            self._status.value = json.dumps(status).encode("utf-8")
+    def _publish_status(self, status, *, worker_done=None):
+        self.state.progress.publish(status, worker_done=worker_done)
 
     def stop(self):
-        self.stop_event.set()
+        self.state.control.stop()
 
     def keep_alive(self):
         """Called by the GUI timer, never by a background keepalive thread."""
-        with self._heartbeat.get_lock():
-            self._heartbeat.value += 1
+        self.state.control.pulse()
 
     def _publish_preview(self, preview, status):
-        shared_mask = self.shared_objects.get("shared_fingerprint_mask")
-        mask = None
-        if shared_mask is not None:
-            with shared_mask.get_lock():
-                mask = shared_mask.get_numpy_handle().copy()
-        preview.publish(self.shared_dict.get("channel", "Sum"), mask=mask,
-                        accumulate=self.shared_dict.get("accumulate_preview_photons", False))
+        mask = self.processing_state.requested.snapshot()["fingerprint_mask"][:25]
+        preview.publish(self.processing_state.requested.selection()[0], mask=mask,
+                        accumulate=self.processing_state.requested.accumulate)
         status.update(frame=preview.frame, frame_dwells=preview.frame_dwells,
                       last_frame_dwells=preview.last_frame_dwells,
                       recent_dwells=len(preview.recent), total_dwells=preview.total_dwells)
-        self.shared_dict["pispad23_uimg_status"] = dict(status)
+        if self.shared_objects.get("preview_channel") is not None:
+            self.shared_objects["preview_channel"].publish(self.shared_objects)
+        self._publish_status(status)
 
     @logged_worker
     def run(self):
@@ -93,9 +97,11 @@ class LibraryMicroimageWorker(mp.Process):
         status = dict(state="starting", finished=False, armed=False, error="")
         natural = False
         try:
-            while not self.stop_event.is_set():
+            startup = self.startup_stream.receive(timeout=10)
+            self.configuration, self.saving = startup["configuration"], startup["saving"]
+            while not self.state.control.stop_requested:
                 try:
-                    options = self.commands.get(timeout=0.05)
+                    options = self.configuration_stream.receive(timeout=0.05)
                     break
                 except queue.Empty:
                     continue
@@ -113,24 +119,27 @@ class LibraryMicroimageWorker(mp.Process):
                 if self.mode == "intensity" and options.get("intensity_dwell_us", 0) > 0:
                     saving["dwell_seconds"] = options["intensity_dwell_us"] * 1e-6
                 queues = self.shared_objects or {}
-                if queues.get("h5_command_queue") is None or queues.get("h5_response_queue") is None:
+                if queues.get("storage_service") is None:
                     raise RuntimeError("PI microimage saving requires the standard MCS HDF5 writer process")
-                h5_client = H5ManagerProcessClient(queues["h5_command_queue"], queues["h5_response_queue"])
+                h5_client = H5ManagerProcessClient(queues["storage_service"], role="pi")
                 writer = MicroimageH5Writer(width=self.width, height=self.height,
                                            snake=self.snake, manager=h5_client, **saving)
             if self.shared_objects is not None:
+                channel = self.shared_objects.get("preview_channel")
+                if channel is not None:
+                    self.shared_objects.update(channel.allocate())
                 preview = MicroimagePreview(self.width, self.height, snake=self.snake,
                                             shared_objects=self.shared_objects)
             session = AcquisitionSession(AcquisitionConfig(**options)).start()
             heartbeat = -1
-            if self.shared_dict.get("software_trigger_enabled", False):
-                self.shared_dict["software_trigger_worker_ready"] = True
+            if self.configuration.get("software_trigger_enabled", False):
+                if self.scientific_state is not None:
+                    self.scientific_state.progress.publish(software_trigger_worker_ready=True)
             last_publish = 0
             sequence = 0
             processed_frames = 0
-            while not self.stop_event.is_set():
-                with self._heartbeat.get_lock():
-                    current_heartbeat = self._heartbeat.value
+            while not self.state.control.stop_requested:
+                current_heartbeat = self.state.control.heartbeat
                 if current_heartbeat != heartbeat:
                     session.keep_alive()
                     heartbeat = current_heartbeat
@@ -148,12 +157,14 @@ class LibraryMicroimageWorker(mp.Process):
                         accepted = preview.consume(snapshot) if preview is not None else False
                         if accepted and preview.frame_dwells == self.width * self.height:
                             processed_frames += 1
-                            self.shared_dict["software_trigger_frames_stream_out_main"] = processed_frames
+                            if self.scientific_state is not None:
+                                self.scientific_state.progress.publish(software_trigger_frames_stream_out_main=processed_frames)
                 sequence += len(batch)
                 if native.get("runs_started", 0):
-                    self.connected.set()
-                    if self.shared_dict.get("software_trigger_enabled", False):
-                        self.shared_dict["software_trigger_receiver_ready"] = native["runs_started"]
+                    self.state.progress.publish({}, connected=True)
+                    if self.configuration.get("software_trigger_enabled", False):
+                        if self.scientific_state is not None:
+                            self.scientific_state.progress.publish(software_trigger_receiver_ready=native["runs_started"])
                 if native.get("device_overflows", 0):
                     raise ValueError("PI SPAD23R device FIFO overflow; timestamp data may be incomplete")
                 pending = max(0, native.get("microimages", 0) - sequence) if preview is not None else 0
@@ -188,7 +199,7 @@ class LibraryMicroimageWorker(mp.Process):
                     error = error or str(exception)
             if writer is not None:
                 try:
-                    complete = writer.close(finished=natural and not self.stop_event.is_set(),
+                    complete = writer.close(finished=natural and not self.state.control.stop_requested,
                                             error=error)
                     if natural and not complete and not error:
                         error = "PI SPAD23R HDF5 acquisition incomplete; missing pixels are marked invalid"
@@ -204,11 +215,12 @@ class LibraryMicroimageWorker(mp.Process):
                     self._publish_preview(preview, status)
                 except Exception as exception:
                     error = error or f"PI SPAD23R final preview publication failed: {exception}"
+            self.startup_stream.close()
+            self.configuration_stream.close()
             status.update(finished=True, armed=False, error=error,
                           state="failed" if error else "complete" if natural else "interrupted")
-            self._publish_status(status)
-            if self.acquisition_done is not None and natural and not error:
-                self.acquisition_done.set()
-            if self.shared_objects is not None:
-                self.shared_dict["pispad23_uimg_error"] = error
-            self.done.set()
+            if self.shared_objects is not None and self.shared_objects.get("preview_channel") is not None:
+                self.shared_objects["preview_channel"].finish()
+            self._publish_status(status, worker_done=True)
+            if self.scientific_state is not None:
+                self.scientific_state.progress.publish(done=natural and not error, draining=True, error=error)
