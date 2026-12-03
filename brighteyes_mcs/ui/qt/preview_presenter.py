@@ -5,6 +5,7 @@ Existing window entry points delegate here to preserve signal and plug-in calls.
 """
 
 from dataclasses import dataclass, field
+import os
 from ..controllers.presentation_state import optional
 from brighteyes_mcs.logging_setup import logger
 from ...acquisition.detectors.models import (
@@ -40,6 +41,8 @@ class PreviewPresenter:
         self.view = view
         self.actions = actions
         self.parent = parent
+        self._profile_pi = os.environ.get("MCS_PI_PROFILE") == "1"
+        self._next_pi_plot_log = 0.0
 
     def timerPreviewImg_tick(self):
         """
@@ -56,9 +59,10 @@ class PreviewPresenter:
             self.view.timerPreviewImg_tick_mutex.unlock()
             return
         if detector_uses_pispad23(self.actions._current_detector_model()):
-            if detector_uses_pispad23(self.actions._current_detector_model()):
+            try:
                 self.actions._plot_pispad23_microimage()
-            self.view.timerPreviewImg_tick_mutex.unlock()
+            finally:
+                self.view.timerPreviewImg_tick_mutex.unlock()
             return
         transport_error = self.services.manager.get_acquisition_error()
         if transport_error:
@@ -640,6 +644,8 @@ class PreviewPresenter:
     def _plot_pispad23_microimage(self):
         if not detector_uses_pispad23(self.actions._current_detector_model()):
             return
+        started = time.perf_counter() if self._profile_pi else 0.0
+        profile = self._profile_pi and started >= self._next_pi_plot_log
         status = self.services.manager.get_detector_status()
         dwell_seconds = (
             self.ui.spinBox_timeresolution.value() * self.ui.spinBox_time_bin_per_px.value() * 1e-06
@@ -666,19 +672,12 @@ class PreviewPresenter:
         )
         if status.get("frame") is None:
             return
-        if self.ui.checkBox_trace_on.isChecked():
-            trace, position = self.services.manager.getTrace()
-            widget = self.view.trace_widget
-            curve = getattr(widget, "_pi_trace_curve", None)
-            if curve is None or curve not in widget.listDataItems():
-                widget.setLabel("bottom", "Time", "s")
-                widget.setLabel("left", "Freq.", "Hz")
-                curve = widget.plot(clear=True)
-                widget._pi_trace_curve = curve
-            x, y = trace[:, :position]
-            old_x, old_y = curve.getOriginalDataset()
-            if not (np.array_equal(x, old_x) and np.array_equal(y, old_y)):
-                curve.setData(x, y, symbol="o" if position == 1 else None)
+        manager = self.services.manager
+        pixels = manager.dim_x * manager.dim_y
+        self.ui.progressBar_frame.setRange(0, 100)
+        self.ui.progressBar_frame.setValue(min(100, 100 * status["frame_dwells"] // pixels) if pixels else 0)
+        position = self._plot_pi_trace()
+        trace_done = time.perf_counter() if profile else 0.0
         self.ui.label_tot_num_dat_point_val.setText(
             "PI SPAD23R uimg: {0} dwells processed; {1} queued on recorder; {2} queued locally".format(
                 status["total_dwells"], status.get("available", 0), status.get("local_pending", 0)
@@ -707,6 +706,43 @@ class PreviewPresenter:
                 pos=pos,
                 scale=scale,
             )
+        if profile:
+            now = time.perf_counter()
+            self._next_pi_plot_log = now + 1
+            channel = self.services.manager.preview_repository.channel
+            age = ((time.monotonic_ns() - channel.published_ns) / 1e6
+                   if channel is not None and channel.published_ns else None)
+            logger.info("PI GUI plot: frame=%s snapshot=%s age_ms=%s trace_points=%d x_range=%s "
+                        "status/trace=%.1f ms fingerprint/image=%.1f ms",
+                        status["frame"], channel.received_generation if channel is not None else None,
+                        round(age, 1) if age is not None else None,
+                        position, self.view.trace_widget.getViewBox().viewRange()[0],
+                        (trace_done - started) * 1000, (now - trace_done) * 1000)
+
+    def _plot_pi_trace(self):
+        widget = self.view.trace_widget
+        curve = getattr(widget, "_pi_trace_curve", None)
+        if not self.ui.checkBox_trace_on.isChecked():
+            if curve is not None:
+                curve.hide()
+            return 0
+        trace, position = self.services.manager.getTrace()
+        if curve is None or curve not in widget.listDataItems():
+            widget.setLabel("bottom", "Time", "s")
+            widget.setLabel("left", "Freq.", "Hz")
+            curve = widget.plot(clear=True)
+            widget._pi_trace_curve = curve
+        curve.show()
+        view_box = widget.getViewBox()
+        auto_range = self.ui.checkBox_trace_autorange.isChecked()
+        if bool(view_box.autoRangeEnabled()[0]) != auto_range:
+            view_box.enableAutoRange(x=auto_range)
+        x, y = trace[:, :position]
+        old_x, old_y = curve.getOriginalDataset()
+        if position or old_x is not None:
+            if not (np.array_equal(x, old_x) and np.array_equal(y, old_y)):
+                curve.setData(x, y, symbol="o" if position == 1 else None)
+        return position
 
     def _update_frame_progress(self, tick):
         current_time = {}

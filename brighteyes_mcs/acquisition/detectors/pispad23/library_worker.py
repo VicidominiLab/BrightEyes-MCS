@@ -1,6 +1,7 @@
 """Pull Rust-process microimages and publish the standard MCS preview arrays."""
 
 import multiprocessing as mp
+import os
 import queue
 import signal
 import time
@@ -9,7 +10,6 @@ from ...processing_requests import ProcessingState
 
 from .state import PiWorkerState
 from .microimage import MicroimagePreview
-from .microimage import MicroimageSnapshot
 from ....logging_setup import logged_worker, logger
 from ....storage.pispad23_microimage import MicroimageH5Writer
 from ....storage.h5 import H5ManagerProcessClient
@@ -77,9 +77,9 @@ class LibraryMicroimageWorker(mp.Process):
         self.state.control.pulse()
 
     def _publish_preview(self, preview, status):
-        mask = self.processing_state.requested.snapshot()["fingerprint_mask"][:25]
-        preview.publish(self.processing_state.requested.selection()[0], mask=mask,
-                        accumulate=self.processing_state.requested.accumulate)
+        request = self.processing_state.requested.snapshot()
+        preview.publish(request["channel_text"], mask=request["fingerprint_mask"][:25],
+                        accumulate=request["accumulate"])
         status.update(frame=preview.frame, frame_dwells=preview.frame_dwells,
                       last_frame_dwells=preview.last_frame_dwells,
                       recent_dwells=len(preview.recent), total_dwells=preview.total_dwells)
@@ -149,6 +149,10 @@ class LibraryMicroimageWorker(mp.Process):
             last_publish = 0
             sequence = 0
             processed_frames = 0
+            profile = os.environ.get("MCS_PI_PROFILE") == "1"
+            sample_start = time.perf_counter()
+            sample_sequence = sample_native = 0
+            read_time = storage_time = preview_time = trace_time = publish_time = 0.0
             while not self.state.control.stop_requested:
                 current_heartbeat = self.state.control.heartbeat
                 if current_heartbeat != heartbeat:
@@ -156,27 +160,28 @@ class LibraryMicroimageWorker(mp.Process):
                     heartbeat = current_heartbeat
                 # Sample completion BEFORE reading: finished=True then guarantees
                 # no producer can append another native tail after an empty read.
+                started = time.perf_counter()
                 native = session.statistics()
                 batch = session.read_microimages(self.batch_size, timeout=0.01)
-                trace_counts = [] if self._trace is not None and self._trace.update_selection(
+                read_done = time.perf_counter()
+                trace_enabled = self._trace is not None and self._trace.update_selection(
                     self.processing_state.requested.snapshot()
-                ) else None
-                if preview is not None or writer is not None:
-                    for record in batch:
-                        snapshot = MicroimageSnapshot(record["counts"], int(record["frame"]),
-                            int(record["x"]), int(record["y"]), int(record["events"]),
-                            int(record["flags"]))
-                        if writer is not None:
-                            writer.consume(snapshot)
-                        accepted = preview.consume(snapshot) if preview is not None else False
-                        if accepted and trace_counts is not None:
-                            trace_counts.append(snapshot.counts)
-                        if accepted and preview.frame_dwells == self.width * self.height:
-                            processed_frames += 1
-                            if self.scientific_state is not None:
-                                self.scientific_state.progress.publish(software_trigger_frames_stream_out_main=processed_frames)
-                if trace_counts:
-                    self._trace.append(trace_counts)
+                )
+                if writer is not None:
+                    writer.consume_batch(batch)
+                storage_done = time.perf_counter()
+                if preview is not None and len(batch):
+                    accepted, completed = preview.consume_batch(batch)
+                    if completed:
+                        processed_frames += completed
+                        if self.scientific_state is not None:
+                            self.scientific_state.progress.publish(
+                                software_trigger_frames_stream_out_main=processed_frames
+                            )
+                preview_done = time.perf_counter()
+                if trace_enabled and len(batch):
+                    self._trace.append(batch["counts"][accepted])
+                trace_done = time.perf_counter()
                 sequence += len(batch)
                 if native.get("runs_started", 0):
                     self.state.progress.publish({}, connected=True)
@@ -194,6 +199,28 @@ class LibraryMicroimageWorker(mp.Process):
                     if preview is not None:
                         self._publish_preview(preview, status)
                     last_publish = time.monotonic()
+                if profile:
+                    now = time.perf_counter()
+                    read_time += read_done - started
+                    storage_time += storage_done - read_done
+                    preview_time += preview_done - storage_done
+                    trace_time += trace_done - preview_done
+                    publish_time += now - trace_done
+                    interval = now - sample_start
+                    if interval >= 1 or (native["finished"] and not len(batch)):
+                        produced = native.get("microimages", 0)
+                        logger.info(
+                            "PI %s %.2fs: %.0f decoded/s %.0f consumed/s pending=%d "
+                            "queue_full_waits=%d | ms read/wait=%.1f storage=%.1f "
+                            "preview=%.1f trace=%.1f status/publish=%.1f",
+                            self.mode, interval, (produced - sample_native) / interval,
+                            (sequence - sample_sequence) / interval, pending,
+                            native.get("queue_full_waits", 0), 1000 * read_time,
+                            1000 * storage_time, 1000 * preview_time, 1000 * trace_time,
+                            1000 * publish_time,
+                        )
+                        sample_start, sample_sequence, sample_native = now, sequence, produced
+                        read_time = storage_time = preview_time = trace_time = publish_time = 0.0
                 if native["finished"] and not len(batch):
                     session.wait()
                     natural = native["state"] == "complete"

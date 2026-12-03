@@ -256,7 +256,11 @@ class AcquisitionPresenter:
         self.actions._syncAutoLifetimeCorrectionWithPlotSelection()
         self.view.rect_roi.hide()
         self.ui.progressBar_repetition.setValue(0)
-        self.ui.progressBar_frame.setMaximum(0)
+        if detector_uses_pispad23(self.actions._current_detector_model()):
+            self.ui.progressBar_frame.setRange(0, 100)
+            self.ui.progressBar_frame.setValue(0)
+        else:
+            self.ui.progressBar_frame.setMaximum(0)
         self.ui.progressBar_fifo_digital.setMaximum(5)
         self.ui.progressBar_fifo_analog.setMaximum(5)
         self.ui.progressBar_saving.setMaximum(5)

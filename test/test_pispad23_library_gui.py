@@ -2,14 +2,17 @@
 
 import multiprocessing as mp
 import threading
+from types import SimpleNamespace
 
 import h5py
 import numpy as np
+import pyqtgraph as pg
 import pytest
 
 from test.test_pispad23_timetagging import app as app, ui as ui, wait_for
 from brighteyes_mcs.ui.qt.pispad23_timetagging import PISPAD23Timetagging
 from brighteyes_mcs.ui.qt.main_window import MainWindow
+from brighteyes_mcs.ui.qt.preview_presenter import PreviewPresenter
 from brighteyes_mcs.acquisition.detectors.models import DETECTOR_PISPAD23_TS_UIMG
 from brighteyes_mcs.acquisition.detectors.pispad23.library_worker import LibraryMicroimageWorker
 from brighteyes_mcs.acquisition.manager import McsManager
@@ -23,6 +26,34 @@ class FailingTeardownWorker(LibraryMicroimageWorker):
     def run(self):
         super().run()
         raise RuntimeError("Simulated failure after file closure")
+
+
+def test_pi_trace_autorange_follows_new_bins_after_view_was_moved(app, ui):
+    widget = pg.PlotWidget()
+    widget.show()
+    try:
+        ui.checkBox_trace_on.setChecked(True)
+        ui.checkBox_trace_autorange.setChecked(True)
+        manager = SimpleNamespace(getTrace=lambda: (np.array([[10., 11.], [0., 4.]]), 2))
+        presenter = PreviewPresenter(ui=ui, display=None, run=None,
+                                     services=SimpleNamespace(manager=manager),
+                                     view=SimpleNamespace(trace_widget=widget), actions=None)
+        widget.setXRange(0, 1, padding=0)
+        presenter._plot_pi_trace()
+        widget.getViewBox().updateAutoRange()
+        left, right = widget.viewRange()[0]
+        assert left <= 10 < 11 <= right
+        curve = widget.listDataItems()[0]
+        manager.getTrace = lambda: (np.array([[12.], [0.]]), 1)
+        presenter._plot_pi_trace()
+        assert widget.listDataItems() == [curve]
+        assert curve.scatter.isVisible()
+        ui.checkBox_trace_autorange.setChecked(False)
+        widget.setXRange(12, 13, padding=0)
+        presenter._plot_pi_trace()
+        assert widget.viewRange()[0] == [12, 13]
+    finally:
+        widget.close()
 
 
 def configure(ui, addr, format="HDF5"):
@@ -40,7 +71,8 @@ def configure(ui, addr, format="HDF5"):
 @pytest.mark.parametrize("mode,model", [
     ("intensity", DETECTOR_PISPAD23), ("timestamp", DETECTOR_PISPAD23_TS_UIMG),
 ])
-def test_external_pi_receiver_runs_without_an_ni_session(app, ui, tmp_path, mode, model):
+def test_external_pi_receiver_runs_without_an_ni_session(app, ui, tmp_path, monkeypatch, mode, model):
+    monkeypatch.delenv("MCS_PI_PROFILE", raising=False)
     gate = threading.Event()
     simulation = simulator.SimulationConfig(width=3, height=2, frames=2, fragment_bytes=7)
     with simulator.SimulatedDevice(simulation, acquisition_gate=gate) as device:
@@ -56,10 +88,21 @@ def test_external_pi_receiver_runs_without_an_ni_session(app, ui, tmp_path, mode
         manager.configure_processing(trace=True)
         manager.set_do_not_save(True)
         recorder = PISPAD23Timetagging(ui)
+        ui.checkBox_trace_on.setChecked(False)
+        ui.checkBox_showPreview.setChecked(False)
+        ui.checkBox_correlationMatrix.setChecked(False)
+        ui.progressBar_frame.setRange(0, 0)
+        presenter = PreviewPresenter(
+            ui=ui, display=SimpleNamespace(fingerprint_visualization=0, fingerprint_mask=np.ones((5, 5))),
+            run=None, services=SimpleNamespace(manager=manager),
+            view=SimpleNamespace(trace_widget=pg.PlotWidget()),
+            actions=SimpleNamespace(_current_detector_model=lambda: model, draw_fingerprint=lambda *_: None),
+        )
         failures = []
         traces = []
         recorder.failed.connect(failures.append)
         recorder.microimage_updated.connect(lambda: traces.append(manager.getTrace()))
+        recorder.microimage_updated.connect(presenter._plot_pispad23_microimage)
         recorder.ready.connect(gate.set)
         try:
             manager.run()
@@ -71,6 +114,8 @@ def test_external_pi_receiver_runs_without_an_ni_session(app, ui, tmp_path, mode
             assert gate.is_set()
             assert not failures
             assert worker.statistics()["total_dwells"] == 12
+            assert ui.label_current_frame_val.text() == "2"
+            assert ui.progressBar_frame.maximum() == ui.progressBar_frame.value() == 100
             assert manager.fpga_handle is None
             traces.append(manager.getTrace())
             trace, position = max(traces, key=lambda item: item[1])

@@ -542,7 +542,7 @@ def test_microimage_preview_displays_worker_buffers_and_fingerprint(ui):
     preview.consume(MicroimageSnapshot(counts, 3, 2, 1, 7, 3))
     preview.publish()
     trace = np.array([[0, 0.1], [70, 0]])
-    manager = SimpleNamespace(preview_repository=repository,
+    manager = SimpleNamespace(preview_repository=repository, dim_x=3, dim_y=2,
         get_detector_status=lambda: dict(frame=3, frame_dwells=1, recent_dwells=1,
                                        last_frame_dwells=0, total_dwells=1),
         getFingerprintSaturation=lambda: repository.get_fingerprint(4),
@@ -562,6 +562,8 @@ def test_microimage_preview_displays_worker_buffers_and_fingerprint(ui):
     args, kwargs = window.im_widget.setImage.call_args
     assert args[0].shape == (3, 2) and args[0][2, 1] == 7
     assert kwargs["scale"] == (10, 5)
+    assert ui.progressBar_frame.maximum() == 100
+    assert ui.progressBar_frame.value() == 16
     assert window.draw_fingerprint.call_args.args[0][4, 4] > 0
     [curve] = window.trace_widget.listDataItems()
     trace_x, trace_y = curve.getData()

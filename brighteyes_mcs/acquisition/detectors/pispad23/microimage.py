@@ -7,6 +7,7 @@ from dwell headers; detector channels remain independent of scan pixels.
 
 from collections import deque
 from dataclasses import dataclass
+from itertools import islice
 
 import numpy as np
 
@@ -19,6 +20,23 @@ class MicroimageSnapshot:
     y: int
     events: int
     flags: int
+
+
+def frame_pixels(batch, width, height, snake):
+    """Yield valid rows in scan order, grouped by frame."""
+    x, y = batch["x"], batch["y"]
+    indices = np.flatnonzero(
+        ((batch["flags"] & 3) == 3) & (x >= 0) & (x < width) & (y >= 0) & (y < height)
+    )
+    if not indices.size:
+        return
+    frames = batch["frame"][indices]
+    boundaries = np.flatnonzero(frames[1:] != frames[:-1]) + 1
+    for rows in np.split(indices, boundaries):
+        cols, lines = x[rows].astype(np.intp), y[rows].astype(np.intp)
+        if snake:
+            cols = np.where(lines % 2, width - 1 - cols, cols)
+        yield int(batch["frame"][rows[0]]), rows, lines, cols
 
 
 class MicroimagePreview:
@@ -44,45 +62,75 @@ class MicroimagePreview:
             return False
         if not (0 <= snapshot.x < self.width and 0 <= snapshot.y < self.height):
             return False  # PISPAD23/FPGA trailing synchronization dwells.
-        if self.frame is not None and snapshot.frame < self.frame:
+        self._start_frame(snapshot.frame)
+        x = self.width - 1 - snapshot.x if self.snake and snapshot.y % 2 else snapshot.x
+        if self.seen[snapshot.y, x]:
+            return False
+        self._store([snapshot.y], [x], snapshot.counts.astype(np.uint64).reshape(1, 25))
+        return True
+
+    def consume_batch(self, batch):
+        """Return accepted row indices and the number of frames just completed."""
+        accepted = []
+        complete = 0
+        for frame, rows, y, x in frame_pixels(batch, self.width, self.height, self.snake):
+            self._start_frame(frame)
+            unseen = ~self.seen[y, x]
+            rows, y, x = rows[unseen], y[unseen], x[unseen]
+            if not rows.size:
+                continue
+            # Keep the first occurrence of each coordinate, in arrival order.
+            _, first = np.unique(y * self.width + x, return_index=True)
+            first.sort()
+            rows = rows[first]
+            complete += self._store(y[first], x[first], batch["counts"][rows])
+            accepted.append(rows)
+        return (np.concatenate(accepted) if accepted else np.empty(0, dtype=np.intp)), complete
+
+    def _start_frame(self, frame):
+        if self.frame is not None and frame < self.frame:
             raise ValueError("PISPAD23 microimage frame order reversed")
-        if snapshot.frame != self.frame:
+        if frame != self.frame:
             if self.frame is not None:
                 self.fingerprints[3] = self.fingerprints[0]
                 self.last_frame_dwells = self.frame_dwells
-            self.frame = snapshot.frame
+            self.frame = frame
             # Keep the last value at each scan pixel until its next dwell arrives.
             # Only per-frame bookkeeping resets at a frame boundary.
             self.seen.fill(False)
             self.fingerprints[0].fill(0)
             self.frame_dwells = 0
-        x = self.width - 1 - snapshot.x if self.snake and snapshot.y % 2 else snapshot.x
-        if self.seen[snapshot.y, x]:
-            return False
-        counts = snapshot.counts.astype(np.uint64).reshape(5, 5)
-        self.seen[snapshot.y, x] = True
-        self.counts[snapshot.y, x] = counts.ravel()
-        self.accumulated[snapshot.y, x] += counts.ravel()
-        self.fingerprints[0] += counts
-        self.fingerprints[1] = counts
-        if len(self.recent) == self.recent.maxlen:
-            self.fingerprints[2] -= self.recent[0]
-        self.recent.append(counts)
-        self.fingerprints[2] += counts
-        self.fingerprints[4] += (counts == np.iinfo(np.uint32).max)
-        self.frame_dwells += 1
-        self.total_dwells += 1
+
+    def _store(self, y, x, counts):
+        self.seen[y, x] = True
+        self.counts[y, x] = counts
+        self.accumulated[y, x] += counts
+        images = counts.reshape(-1, 5, 5)
+        self.fingerprints[0] += images.sum(axis=0, dtype=np.uint64)
+        self.fingerprints[1] = images[-1]
+        recent = images[-self.recent.maxlen:]
+        evicted = max(0, len(self.recent) + len(recent) - self.recent.maxlen)
+        if evicted:
+            self.fingerprints[2] -= np.sum(list(islice(self.recent, evicted)), axis=0, dtype=np.uint64)
+        self.recent.extend(recent)
+        self.fingerprints[2] += recent.sum(axis=0, dtype=np.uint64)
+        self.fingerprints[4] += (images == np.iinfo(np.uint32).max).sum(axis=0, dtype=np.uint64)
+        self.frame_dwells += len(images)
+        self.total_dwells += len(images)
         if self.frame_dwells == self.width * self.height:
             self.fingerprints[3] = self.fingerprints[0]
             self.last_frame_dwells = self.frame_dwells
-        return True
+            return True
+        return False
 
     def image(self, channel="Sum", *, mask=None, accumulate=False):
         counts = self.accumulated if accumulate else self.counts
         if channel == "Sum":
-            if mask is None:
-                return counts.sum(axis=2, dtype=np.uint64)
-            return counts[:, :, np.asarray(mask).reshape(25) != 0].sum(axis=2, dtype=np.uint64)
+            if mask is not None:
+                selected = np.asarray(mask).reshape(25) != 0
+                if not selected.all():
+                    counts = counts[:, :, selected]
+            return counts.sum(axis=2, dtype=np.uint64)
         channel = int(channel)
         if not 0 <= channel < 25:
             raise ValueError("Microimages provide detector IDs 0 through 24")

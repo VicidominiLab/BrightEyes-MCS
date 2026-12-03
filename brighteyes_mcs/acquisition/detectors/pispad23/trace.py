@@ -27,11 +27,14 @@ class PiTrace:
         return request["trace"]
 
     def append(self, counts):
-        if not counts:
+        if len(counts) == 0:
             return
         values = np.asarray(counts)
         _, _, channel, mask = self.selection
-        selected = values[:, mask].sum(axis=1, dtype=np.uint64) if channel == "Sum" else values[:, int(channel)]
+        if channel == "Sum":
+            selected = values.sum(axis=1, dtype=np.uint64, where=np.asarray(mask))
+        else:
+            selected = values[:, int(channel)]
         # The accumulator trims against elapsed time, including the unfinished
         # bin. Retain one extra bin there and trim the display at the last
         # completed boundary so an unfinished bin cannot age out the curve.

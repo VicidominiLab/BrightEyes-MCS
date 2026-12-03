@@ -64,6 +64,9 @@ def test_skipped_preview_retains_its_own_trace_cursor_and_real_zero_counts():
         channel.publish(arrays, trace_position=3)
         repository.refresh()
         assert repository.trace_position == 3
+        assert channel.received_generation == 1
+        published_ns = channel.published_ns
+        assert published_ns > 0
         np.testing.assert_array_equal(trace[1, :3], [11, 0, 13])
         retained_sender = channel.sender
 
@@ -78,10 +81,14 @@ def test_skipped_preview_retains_its_own_trace_cursor_and_real_zero_counts():
             channel.sender = retained_sender
         repository.refresh()
         assert repository.trace_position == 3
+        assert channel.received_generation == 1
+        assert channel.published_ns == published_ns
         np.testing.assert_array_equal(trace[1], [11, 0, 13, 0, 0, 0])
         channel.publish(arrays, trace_position=5)
         repository.refresh()
         assert repository.trace_position == 5
+        assert channel.received_generation == 3
+        assert channel.published_ns >= published_ns
         np.testing.assert_array_equal(trace[1, :5], [11, 0, 13, 14, 15])
         repository.bind({"shared_trace": np.zeros_like(trace)})
         assert repository.trace_position == 0

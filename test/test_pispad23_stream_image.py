@@ -137,6 +137,31 @@ def test_microimage_recent_fingerprint_is_rolling_10000_dwells():
     np.testing.assert_array_equal(preview.fingerprints[0], np.full((5, 5), 10004))
 
 
+def test_microimage_batches_preserve_frame_and_trace_order():
+    dtype = [("frame", "u8"), ("x", "u4"), ("y", "u4"), ("flags", "u4"), ("counts", "u4", 25)]
+    batch = np.zeros(9, dtype=dtype)
+    batch["frame"] = [0, 0, 0, 0, 0, 0, 0, 1, 1]
+    batch["x"] = [1, 1, 0, 2, 0, 1, 1, 0, 1]
+    batch["y"] = [1, 1, 1, 1, 0, 0, 0, 0, 1]
+    batch["flags"] = [7, 3, 3, 3, 3, 1, 3, 3, 3]
+    batch["counts"] = np.arange(9)[:, None]
+    batch["counts"][0, 0] = 2**32 - 1
+    preview = MicroimagePreview(2, 2, snake=True)
+    rows, completed = preview.consume_batch(batch[:5])
+    np.testing.assert_array_equal(rows, [0, 2, 4])
+    assert completed == 0
+    rows, completed = preview.consume_batch(batch[5:])
+    np.testing.assert_array_equal(rows + 5, [6, 7, 8])
+    assert completed == 1
+    assert preview.total_dwells == 6 and preview.frame_dwells == 2
+    np.testing.assert_array_equal(preview.image("1"), [[7, 6], [8, 2]])
+    assert preview.fingerprints[3].ravel()[0] == 2**32 - 1 + 2 + 4 + 6
+    assert preview.fingerprints[4].sum() == 1
+    assert preview.fingerprints[2].ravel()[1] == 2 + 4 + 6 + 7 + 8
+    with pytest.raises(ValueError, match="order reversed"):
+        preview.consume_batch(batch[:1])
+
+
 def test_pi_trace_uses_selected_counts_across_batches_and_keeps_real_zero():
     from brighteyes_mcs.acquisition.detectors.pispad23.trace import PiTrace
 

@@ -219,6 +219,9 @@ class PISPAD23Timetagging(QObject):
             worker.keep_alive()
         while not self.messages.empty():
             self.log(self.messages.get_nowait())
+        # If the worker exits during this poll, let the next tick draw its
+        # final snapshot before emitting finished and tearing down the preview.
+        worker_alive = worker.is_alive()
         status = worker.statistics()
         run = status.get("runs_started", 0)
         if run != self.library_run:
@@ -236,7 +239,7 @@ class PISPAD23Timetagging(QObject):
             self.log(error)
             self.stop()
             self.failed.emit(error)
-        if not worker.is_alive():
+        if not worker_alive:
             worker.join(timeout=0)
             if self.path is not None and self.path.suffix.lower() == ".raw":
                 from ...storage.tdc_metadata import update_status

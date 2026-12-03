@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from ..acquisition.detectors.pispad23.microimage import MicroimageSnapshot, frame_pixels
 from .h5 import H5Manager
 from .h5_schema import DATA_FORMAT_VERSION
 
@@ -51,21 +52,37 @@ class MicroimageH5Writer:
             return
         if not (0 <= snapshot.x < self.width and 0 <= snapshot.y < self.height):
             return  # Trailing synchronization dwells are not scan pixels.
-        if not 0 <= snapshot.frame < self.frames * self.repetitions:
-            raise ValueError("PISPAD23 HDF5 received a frame outside the configured acquisition")
-        if self.frame is not None and snapshot.frame < self.frame:
-            raise ValueError("PISPAD23 HDF5 frame order reversed")
-        if snapshot.frame != self.frame:
-            self._flush_frame()
-            self.frame = snapshot.frame
-            self.counts.fill(0)
-            self.flags.fill(0)
+        self._start_frame(snapshot.frame)
         x = self.width - 1 - snapshot.x if self.snake and snapshot.y % 2 else snapshot.x
         if self.flags[snapshot.y, x]:
             raise ValueError("Duplicate PISPAD23 dwell coordinate in HDF5 acquisition")
         self.counts[snapshot.y, x, 0] = snapshot.counts
         self.flags[snapshot.y, x] = snapshot.flags
         self.saved_dwells += 1
+
+    def consume_batch(self, batch):
+        for frame, rows, y, x in frame_pixels(batch, self.width, self.height, self.snake):
+            self._start_frame(frame)
+            if self.flags[y, x].any() or np.unique(y * self.width + x).size != rows.size:
+                # Preserve the valid prefix of a corrupt frame before reporting it.
+                for record in batch[rows]:
+                    self.consume(MicroimageSnapshot(record["counts"], frame, int(record["x"]),
+                        int(record["y"]), int(record["events"]), int(record["flags"])))
+            else:
+                self.counts[y, x, 0] = batch["counts"][rows]
+                self.flags[y, x] = batch["flags"][rows]
+                self.saved_dwells += rows.size
+
+    def _start_frame(self, frame):
+        if not 0 <= frame < self.frames * self.repetitions:
+            raise ValueError("PISPAD23 HDF5 received a frame outside the configured acquisition")
+        if self.frame is not None and frame < self.frame:
+            raise ValueError("PISPAD23 HDF5 frame order reversed")
+        if frame != self.frame:
+            self._flush_frame()
+            self.frame = frame
+            self.counts.fill(0)
+            self.flags.fill(0)
 
     def _flush_frame(self):
         if self.frame is None:
